@@ -370,6 +370,16 @@ function orderAggsCached() {
   if (!_orderAggCache.at) refreshOrderAggs();   // lần đầu
   return _orderAggCache;
 }
+// Vừa thêm/sửa đơn → tính lại NGAY số sản phẩm & trùng địa chỉ (không đợi chu kỳ 30s), rồi "chạm" mọi dòng
+// cùng mã đơn để delta-sync gửi lại multiCount mới cho cả dòng cũ (trước đây phải đợi tải lại cả trang mới thấy "📦 2 SP").
+function refreshAggsForOrders(orderNos) {
+  refreshOrderAggs();
+  const nos = [...new Set((orderNos || []).filter(Boolean))];
+  if (!nos.length) return;
+  const now = Date.now();
+  const st = db.prepare("UPDATE orders SET updated_at=? WHERE order_no=?");
+  db.transaction(() => { for (const n of nos) st.run(now, n); })();
+}
 
 // Cache DÙNG CHUNG cho lần tải ĐẦY ĐỦ (since=0) — nhiều người poll full cùng lúc chỉ tính 1 lần (5s).
 // `now` trả về = thời điểm build cache (không phải now thật) để delta sau đó KHÔNG bỏ sót thay đổi.
@@ -577,6 +587,7 @@ app.post("/api/orders/import", requireAuth, (req, res) => {
     }
   });
   tx(rows);
+  if (inserted) refreshAggsForOrders([...seenInFile].map((k) => k.split("||")[0]));
   for (const { id, it, sz } of newIds) enqueueImage(id, it, sz);   // cover-image fetch (theo biến thể) for new orders only
   res.json({ ok: true, inserted, duplicates, skipped, total: rows.length });
 });
@@ -752,6 +763,7 @@ app.post("/api/orders", requireAuth, (req, res) => {
     })();
   } catch (e) { return res.status(409).json({ error: e.message || "Lỗi tạo đơn" }); }
   if (!created.length) return res.status(409).json({ error: "ID Order đã tồn tại" });
+  refreshAggsForOrders([orderNo]);
   const orders = created.map((id) => orderOut(db.prepare("SELECT * FROM orders WHERE id=?").get(id)));
   res.json({ order: orders[0], orders });
 });
@@ -795,6 +807,7 @@ app.put("/api/orders/:id", requireAuth, (req, res) => {
   // Dán link ảnh thủ công → gán cho các đơn CÙNG SẢN PHẨM & CÙNG BIẾN THỂ đang thiếu ảnh.
   let imageSpread = 0;
   if ("image" in b && String(b.image || "").trim()) imageSpread = propagateImage(itemNoOf(o), imgKey(o.size), String(b.image).trim(), o.id);
+  if ("address" in b && String(b.address || "") !== String(o.address || "")) refreshOrderAggs();   // cảnh báo trùng địa chỉ cập nhật ngay
   // Admin/Lister added or changed the master note → ping the order processor(s) to read it.
   if ("masterNote" in b && String(b.masterNote || "").trim() && String(b.masterNote) !== String(o.master_note || "")) {
     let targets = [];
