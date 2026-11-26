@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
 import { Button, Badge } from "../ui.jsx";
 
@@ -9,6 +9,21 @@ export default function Stores() {
   const [newStore, setNewStore] = useState("");
   const [editing, setEditing] = useState(null);  // store đang sửa trạng thái
   const [err, setErr] = useState("");
+  const [staffFilter, setStaffFilter] = useState("");   // "" = tất cả | "__none" = chưa chia sẻ | id nhân viên
+
+  // Nhân viên quản lý mỗi store = nhân viên Listing (đang hoạt động) được tích store đó ở bảng phân quyền bên dưới.
+  const managersOf = useMemo(() => {
+    const m = {};
+    for (const l of listers) if (l.active !== false) for (const s of l.storeNames || []) (m[s] || (m[s] = [])).push(l);
+    return m;
+  }, [listers]);
+  const shown = details.filter((d) => {
+    const ms = managersOf[d.name] || [];
+    if (staffFilter === "__none") return ms.length === 0;
+    if (staffFilter) return ms.some((l) => l.id === staffFilter);
+    return true;
+  });
+  const unsharedCount = details.filter((d) => !(managersOf[d.name] || []).length).length;
 
   const stores = details.map((d) => d.name);
 
@@ -69,13 +84,24 @@ export default function Stores() {
           <b>Danh sách tài khoản eBay</b>
           <Badge color="blue">{details.length} store</Badge>
           {dieCount > 0 && <Badge color="red">{dieCount} die</Badge>}
+          {unsharedCount > 0 && <Badge color="amber">{unsharedCount} chưa chia sẻ</Badge>}
+          <div className="spacer" style={{ flex: 1 }} />
+          <select className="input" style={{ width: "auto" }} value={staffFilter} onChange={(e) => setStaffFilter(e.target.value)} title="Lọc theo nhân viên quản lý">
+            <option value="">👤 Tất cả nhân viên</option>
+            {listers.filter((l) => l.active !== false).map((l) => (
+              <option key={l.id} value={l.id}>{l.name} ({(l.storeNames || []).filter((s) => stores.includes(s)).length})</option>
+            ))}
+            <option value="__none">— Chưa chia sẻ ({unsharedCount})</option>
+          </select>
+          {staffFilter && <Badge color="blue">{shown.length} store</Badge>}
         </div>
         <table className="tbl">
-          <thead><tr><th>Store</th><th>Trạng thái</th><th>Ngày die</th><th>Ghi chú</th><th></th></tr></thead>
+          <thead><tr><th>Store</th><th>Nhân viên quản lý</th><th>Trạng thái</th><th>Ngày die</th><th>Ghi chú</th><th></th></tr></thead>
           <tbody>
-            {details.map((d) => (
+            {shown.map((d) => (
               <tr key={d.name} style={d.status === "die" ? { background: "var(--red-bg)" } : undefined}>
                 <td style={{ fontWeight: 600 }}>🏪 {d.name}</td>
+                <td>{(managersOf[d.name] || []).map((l) => <span key={l.id} className="badge blue" style={{ marginRight: 4 }}>{l.name}</span>)}</td>
                 <td>{d.status === "die"
                   ? <span className="badge red">💀 Die</span>
                   : <span className="badge green">🟢 Hoạt động</span>}</td>
@@ -88,8 +114,8 @@ export default function Stores() {
                 </td>
               </tr>
             ))}
-            {details.length === 0 && (
-              <tr><td colSpan={5} className="muted" style={{ textAlign: "center", padding: 20 }}>Chưa có store nào</td></tr>
+            {shown.length === 0 && (
+              <tr><td colSpan={6} className="muted" style={{ textAlign: "center", padding: 20 }}>{details.length === 0 ? "Chưa có store nào" : "Không có store nào khớp bộ lọc"}</td></tr>
             )}
           </tbody>
         </table>
