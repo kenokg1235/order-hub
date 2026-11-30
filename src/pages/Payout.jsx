@@ -16,7 +16,8 @@ export default function Payout({ currentUser, refreshUser }) {
   const [accNoteDraft, setAccNoteDraft] = useState({});  // sửa ghi chú acc tại chỗ: {store:note}
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const [storeSel, setStoreSel] = useState([]);   // gom/cộng payout theo store đã chọn ("" = tất cả)
+  const [storeSel, setStoreSel] = useState([]);
+  const [staffSel, setStaffSel] = useState("");   // "" = tất cả | "__none" = store chưa chia sẻ | id nhân viên quản lý   // gom/cộng payout theo store đã chọn ("" = tất cả)
   const [editing, setEditing] = useState(null);
   const [qa, setQa] = useState({ store: "", username: "", bank: "", bankName: "", amount: "", date: "", note: "" });
   const [err, setErr] = useState("");
@@ -35,12 +36,23 @@ export default function Payout({ currentUser, refreshUser }) {
   const money = (n) => "$" + (Math.round((n || 0) * 100) / 100).toLocaleString("en-US");
   const fmtDate = (d) => { if (!d) return ""; const [y, m, dd] = String(d).split("-"); return (dd && m && y) ? `${dd}/${m}/${y}` : d; };
 
+  // Nhân viên quản lý theo store (từ /api/stores/detail).
+  const mgrOf = useMemo(() => Object.fromEntries(storeInfo.map((s) => [s.name, s.managers || []])), [storeInfo]);
+  const staffOpts = useMemo(() => {
+    const m = new Map();
+    for (const s of storeInfo) for (const u of s.managers || []) m.set(u.id, u.name);
+    return [...m].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [storeInfo]);
   const filtered = useMemo(() => payouts.filter((p) => {
     if (from && (p.date || "") < from) return false;
     if (to && (p.date || "") > to) return false;
     if (storeSel.length && !storeSel.includes(p.store)) return false;
+    if (staffSel) {
+      const ms = mgrOf[p.store] || [];
+      if (staffSel === "__none" ? ms.length > 0 : !ms.some((u) => u.id === staffSel)) return false;
+    }
     return true;
-  }), [payouts, from, to, storeSel]);
+  }), [payouts, from, to, storeSel, staffSel, mgrOf]);
 
   const groups = useMemo(() => {
     const m = {};
@@ -63,9 +75,13 @@ export default function Payout({ currentUser, refreshUser }) {
   const summaryRows = useMemo(() => {
     const m = new Map();
     for (const s of storeSummary) m.set(s.store, { ...s });
-    for (const h of holds) { if (storeSel.length && !storeSel.includes(h.store)) continue; if (!m.has(h.store)) m.set(h.store, { store: h.store, count: 0, total: 0 }); }
+    for (const h of holds) {
+      if (storeSel.length && !storeSel.includes(h.store)) continue;
+      if (staffSel) { const ms = mgrOf[h.store] || []; if (staffSel === "__none" ? ms.length > 0 : !ms.some((u) => u.id === staffSel)) continue; }
+      if (!m.has(h.store)) m.set(h.store, { store: h.store, count: 0, total: 0 });
+    }
     return [...m.values()].sort((a, b) => b.total - a.total || (holdMap[b.store]?.amount || 0) - (holdMap[a.store]?.amount || 0));
-  }, [storeSummary, holds, storeSel, holdMap]);
+  }, [storeSummary, holds, storeSel, staffSel, mgrOf, holdMap]);
   const shownHold = summaryRows.reduce((s, r) => s + (holdMap[r.store]?.amount || 0), 0);
 
   const holdVal = (store, k) => { const d = holdDraft[store]; if (d && k in d) return d[k]; const h = holdMap[store]; return h ? (k === "amount" ? (h.amount ?? "") : (h.note || "")) : ""; };
@@ -145,7 +161,12 @@ export default function Payout({ currentUser, refreshUser }) {
         <span className="muted" style={{ fontSize: 13 }}>🏪</span>
         <MultiFilter options={[...new Set(payouts.map((p) => p.store).filter(Boolean))].sort().map((s) => ({ v: s, l: s }))}
           value={storeSel} onChange={setStoreSel} searchable />
-        {(from || to || storeSel.length) && <Button sm onClick={() => { setFrom(""); setTo(""); setStoreSel([]); }}>✕ Xóa lọc</Button>}
+        <select className="input" style={{ width: "auto" }} value={staffSel} onChange={(e) => setStaffSel(e.target.value)} title="Lọc theo nhân viên quản lý store">
+          <option value="">👤 Tất cả nhân viên</option>
+          {staffOpts.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+          <option value="__none">— Chưa chia sẻ</option>
+        </select>
+        {(from || to || storeSel.length || staffSel) && <Button sm onClick={() => { setFrom(""); setTo(""); setStoreSel([]); setStaffSel(""); }}>✕ Xóa lọc</Button>}
       </div>
       {err && <div style={{ color: "var(--red)", marginBottom: 10 }}>{err}</div>}
 
@@ -158,9 +179,9 @@ export default function Payout({ currentUser, refreshUser }) {
             <span className="badge blue" title="Tổng tiền còn hold của các store hiển thị">⏳ Tổng hold: {money(shownHold)}</span>
           </div>
           <div style={{ overflowX: "auto" }}>
-          <table className="tbl" style={{ width: "100%", minWidth: 900 }}>
+          <table className="tbl" style={{ width: "100%", minWidth: 1000 }}>
             <thead><tr>
-              <th>Store</th><th style={{ textAlign: "right" }}>Số dòng</th><th style={{ textAlign: "right" }}>Tổng payout</th>
+              <th>Store</th><th>Nhân viên</th><th style={{ textAlign: "right" }}>Số dòng</th><th style={{ textAlign: "right" }}>Tổng payout</th>
               <th style={{ width: 120 }}>💵 Tiền hold</th><th>📝 Ghi chú hold</th>
               <th style={{ width: 140 }}>⚡ Trạng thái acc</th><th>📝 Ghi chú acc</th>
             </tr></thead>
@@ -171,6 +192,9 @@ export default function Payout({ currentUser, refreshUser }) {
                 return (
                 <tr key={s.store} style={die ? { background: "var(--red-bg)" } : undefined}>
                   <td style={{ fontWeight: 600, cursor: "pointer" }} onClick={() => setStoreSel([s.store])} title="Bấm để lọc riêng store này">🏪 {s.store || "(không store)"}</td>
+                  <td>{(mgrOf[s.store] || []).map((u) => (
+                    <span key={u.id} className="badge blue" style={{ marginRight: 4, cursor: "pointer" }} onClick={() => setStaffSel(u.id)} title="Bấm để lọc theo nhân viên này">{u.name}</span>
+                  ))}</td>
                   <td style={{ textAlign: "right", cursor: "pointer" }} onClick={() => setStoreSel([s.store])}>{s.count}</td>
                   <td style={{ textAlign: "right", fontWeight: 700, cursor: "pointer" }} onClick={() => setStoreSel([s.store])}>{money(s.total)}</td>
                   <td>
@@ -216,6 +240,7 @@ export default function Payout({ currentUser, refreshUser }) {
             </tbody>
             <tfoot><tr style={{ fontWeight: 800, borderTop: "2px solid var(--border)", background: "var(--green-bg)" }}>
               <td>TỔNG CỘNG{storeSel.length ? ` (${storeSel.length} store đã chọn)` : ""}</td>
+              <td>{staffSel ? (staffSel === "__none" ? "Chưa chia sẻ" : (staffOpts.find((u) => u.id === staffSel) || {}).name) : ""}</td>
               <td style={{ textAlign: "right" }}>{filtered.length}</td>
               <td style={{ textAlign: "right", color: "#16a34a" }}>{money(grand)}</td>
               <td style={{ textAlign: "right", color: "var(--primary)" }}>{money(shownHold)}</td>

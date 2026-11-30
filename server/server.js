@@ -303,7 +303,11 @@ app.get("/api/stores/detail", requireAuth, (req, res) => {
   if (stores === null) rows = db.prepare("SELECT name, status, note, died_at, created_at FROM stores ORDER BY name").all();
   else if (!stores.length) rows = [];
   else { const ph = stores.map(() => "?").join(","); rows = db.prepare(`SELECT name, status, note, died_at, created_at FROM stores WHERE name IN (${ph}) ORDER BY name`).all(...stores); }
-  res.json({ stores: rows.map((s) => ({ name: s.name, status: s.status || "active", note: s.note || "", diedAt: s.died_at || "", createdAt: s.created_at })) });
+  // Nhân viên quản lý = nhân viên Listing đang hoạt động được cấp store đó.
+  const mgr = {};
+  for (const u of db.prepare("SELECT id, name, store_names FROM users WHERE role='Lister' AND active=1 ORDER BY name").all())
+    for (const st of JSON.parse(u.store_names || "[]")) (mgr[st] || (mgr[st] = [])).push({ id: u.id, name: u.name });
+  res.json({ stores: rows.map((s) => ({ name: s.name, status: s.status || "active", note: s.note || "", diedAt: s.died_at || "", createdAt: s.created_at, managers: mgr[s.name] || [] })) });
 });
 // Cập nhật trạng thái acc + ghi chú (vd đánh dấu die kèm ngày die). Lister sửa store của mình.
 app.put("/api/stores/:name/status", requireAuth, (req, res) => {
