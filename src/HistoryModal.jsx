@@ -29,15 +29,18 @@ export default function HistoryModal({ orderId, orderLabel, onClose }) {
   const fmt = (ts) => { const d = new Date(ts), p = (n) => String(n).padStart(2, "0"); return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`; };
   const fields = rows ? [...new Set(rows.map((r) => r.field))] : [];
   const shown = (rows || []).filter((r) => !field || r.field === field);
-  const val = (v) => (v === "" || v == null ? <span className="muted">(trống)</span> : v);
+  const empty = (v) => v === "" || v == null;
+  // Nội dung dài → cắt bằng "…" cho vừa ô; rê chuột để xem đầy đủ.
+  const clip = { display: "inline-block", maxWidth: "45%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", verticalAlign: "bottom" };
+  const val = (v) => (empty(v) ? <span className="muted">(trống)</span> : v);
 
   return (
-    <Modal title={`🕘 Lịch sử chỉnh sửa${orderLabel ? " — đơn " + orderLabel : ""}`} onClose={onClose}
+    <Modal title={`🕘 Lịch sử chỉnh sửa${orderLabel ? " — đơn " + orderLabel : ""}`} onClose={onClose} width={860}
       footer={<Button onClick={onClose}>Đóng</Button>}>
       {err && <div style={{ color: "var(--red)", marginBottom: 8 }}>{err}</div>}
       {!rows && <div className="muted">Đang tải…</div>}
       {rows && (
-        <div style={{ minWidth: 540 }}>
+        <div>
           <div className="row" style={{ marginBottom: 10, gap: 8 }}>
             <span className="muted">Lọc theo ô:</span>
             <select className="input" style={{ maxWidth: 200 }} value={field} onChange={(e) => setField(e.target.value)}>
@@ -46,17 +49,19 @@ export default function HistoryModal({ orderId, orderLabel, onClose }) {
             </select>
           </div>
           <div style={{ maxHeight: "55vh", overflow: "auto" }}>
-            <table className="tbl" style={{ width: "100%" }}>
+            <table className="tbl" style={{ width: "100%", tableLayout: "fixed" }}>
+              <colgroup><col style={{ width: 110 }} /><col /><col style={{ width: 130 }} /><col style={{ width: 128 }} /></colgroup>
               <thead><tr><th>Ô</th><th>Thay đổi</th><th>Người sửa</th><th>Thời gian</th></tr></thead>
               <tbody>
                 {shown.map((r, i) => (
                   <tr key={i}>
                     <td style={{ whiteSpace: "nowrap" }}><Badge color={r.entity === "purchase" ? "amber" : "blue"}>{lbl(r.field)}</Badge></td>
-                    <td style={{ fontSize: 12.5 }}>
-                      <span style={{ color: "var(--muted)", textDecoration: "line-through" }}>{val(r.oldValue)}</span>
-                      {" → "}<b>{val(r.newValue)}</b>
+                    <td style={{ fontSize: 12.5, whiteSpace: "nowrap", overflow: "hidden" }}
+                      title={`${empty(r.oldValue) ? "(trống)" : r.oldValue} → ${empty(r.newValue) ? "(trống)" : r.newValue}`}>
+                      <span style={{ ...clip, color: "var(--muted)", textDecoration: "line-through" }}>{val(r.oldValue)}</span>
+                      {" → "}<b style={clip}>{val(r.newValue)}</b>
                     </td>
-                    <td style={{ whiteSpace: "nowrap" }}>{r.userName}</td>
+                    <td style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={r.userName}>{r.userName}</td>
                     <td className="muted" style={{ whiteSpace: "nowrap", fontSize: 12 }}>{fmt(r.createdAt)}</td>
                   </tr>
                 ))}

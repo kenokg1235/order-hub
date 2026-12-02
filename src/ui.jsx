@@ -31,10 +31,10 @@ export function Badge({ color = "", children }) {
   return <span className={`badge ${color}`}>{children}</span>;
 }
 
-export function Modal({ title, onClose, children, footer }) {
+export function Modal({ title, onClose, children, footer, width }) {
   return (
     <div className="overlay" onMouseDown={onClose}>
-      <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="modal" style={width ? { width } : undefined} onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h3>{title}</h3>
           <div className="spacer" />
