@@ -1,7 +1,8 @@
 // ── Tổng kết lương nhân viên xử lý đơn (role Member — không gồm Leader) ─────────
 // Theo "Bảng lương - Xử lý đơn TMĐT (Gửi nhân viên) - v2":
 //   Lương cứng (bậc theo số đơn) + Hoa hồng lũy tiến kết hợp theo giá trị đơn
-//   + Thưởng sản lượng + Phụ cấp đêm + Thưởng Top 1/2/3 − Khấu trừ (+ Cộng thêm).
+//   + Thưởng sản lượng + Phụ cấp đêm + Bữa đêm − Khấu trừ + Cộng thêm.
+//   Thưởng xếp hạng KHÔNG tự cộng — Admin tự cộng qua ô "Cộng thêm" (bảng vẫn hiện hạng để tham khảo).
 // Đơn thành công = đơn "Đã Up" có người nhận, thuộc THÁNG của đơn (period) — khớp Leaderboard.
 // Giá trị đơn = tổng cột "Số tiền" (purchases.amount, USD) của đơn.
 //
@@ -19,7 +20,6 @@ export const SALARY_POLICY = {
   volume: [[0, 0], [300, 1000000], [400, 3000000], [500, 5000000], [700, 7000000], [1000, 9000000]],
   night: 1500000,
   meal: 50000,          // bữa đêm / ca — ca T2–T7 (không có ca đêm Chủ nhật)
-  top: [5000000, 3000000, 2000000],
   capRatio: 2.2,
 };
 
@@ -157,7 +157,7 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
       if (c.cancel_reason && failSet.has(String(c.cancel_reason).toLowerCase())) u.failCancels++;
     }
 
-    // Xếp hạng Top: theo số đơn thành công (hòa → fail rate thấp hơn → hoa hồng cao hơn).
+    // Hạng (chỉ để tham khảo): theo số đơn thành công (hòa → fail rate thấp hơn → hoa hồng cao hơn).
     const ranked = Object.entries(by).filter(([, u]) => u.orders > 0)
       .sort(([, a], [, b]) => b.orders - a.orders || a.failCancels - b.failCancels || b.commission - a.commission)
       .map(([id]) => id);
@@ -174,7 +174,6 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
         // Phụ cấp đêm: mặc định có nếu trong kỳ có đơn; Admin bỏ tick khi NV không đủ ngày.
         const noNight = a.no_night != null ? !!a.no_night : u.orders === 0;
         const night = noNight ? 0 : pol.night;
-        const top = rank >= 1 && rank <= pol.top.length ? pol.top[rank - 1] : 0;
         const deduct = Number(a.deduct) || 0, extra = Number(a.extra) || 0;
         // Bữa đêm: số ca = đêm T2–T7 của tháng − ngày nghỉ + ca làm thêm. NV không có đơn & chưa nhập gì → 0.
         const off = parseOffDays(a.off_days, month);
@@ -188,11 +187,11 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
           orders: u.orders, cancels: u.cancels, failCancels: u.failCancels,
           failRate: handled ? r2((100 * u.failCancels) / handled) : 0,
           amount: r2(u.amount), value: r2(u.value), avgValue: u.orders ? r2(u.value / u.orders) : 0,
-          commission: Math.round(u.commission), base, volume, night, noNight, top, deduct, extra, note: a.note || "",
+          commission: Math.round(u.commission), base, volume, night, noNight, deduct, extra, note: a.note || "",
           offDaysText: a.off_days || "", offDays: off.counted, offSundays: off.sundays, offBad: off.bad,
           extraDays, mealDays, meal,
           flagged: u.flagged, pending: u.pending,
-          total: Math.round(base + u.commission + volume + night + meal + top + extra - deduct),
+          total: Math.round(base + u.commission + volume + night + meal + extra - deduct),
         };
       })
       .sort((a, b) => (a.rank || 1e9) - (b.rank || 1e9) || a.name.localeCompare(b.name));

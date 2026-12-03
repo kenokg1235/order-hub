@@ -63,9 +63,9 @@ export default function Salary() {
   function exportCsv() {
     if (!data) return;
     const head = ["Hạng", "Nhân viên", "Đơn TC", "Đơn cancel lỗi NV", "Fail rate %", "Giá trị TB (USD)", "Hoa hồng", "Lương cứng",
-      "Thưởng sản lượng", "Phụ cấp đêm", "Số ca bữa đêm", "Ngày nghỉ", "Ca làm thêm", "Bữa đêm", "Thưởng Top", "Cộng thêm", "Khấu trừ", "TỔNG", "Đơn chờ review", "Ghi chú"];
+      "Thưởng sản lượng", "Phụ cấp đêm", "Số ca bữa đêm", "Ngày nghỉ", "Ca làm thêm", "Bữa đêm", "Cộng thêm", "Khấu trừ", "TỔNG", "Đơn chờ review", "Ghi chú"];
     const lines = [head, ...data.rows.map((r) => [r.rank || "", r.name, r.orders, r.failCancels, r.failRate, r.avgValue, r.commission, r.base,
-      r.volume, r.night, r.mealDays, r.offDays.join(" "), r.extraDays, r.meal, r.top, r.extra, r.deduct, r.total, r.pending, r.note])];
+      r.volume, r.night, r.mealDays, r.offDays.join(" "), r.extraDays, r.meal, r.extra, r.deduct, r.total, r.pending, r.note])];
     const csv = "﻿" + lines.map((l) => l.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
@@ -120,7 +120,7 @@ export default function Salary() {
                 <th>Hạng</th><th>Nhân viên</th><th>Đơn TC</th><th>Fail rate</th><th>Giá trị TB</th>
                 <th>Hoa hồng</th><th>Lương cứng</th><th>Thưởng SL</th><th title="Bỏ tick nếu NV không làm đủ ngày">Phụ cấp đêm</th>
                 <th title={`Số ca = ${data.workNights} đêm T2–T7 của tháng − ngày nghỉ + ca làm thêm`}>Bữa đêm ({vnd(data.policy.meal).replace(" đ", "")}/ca)</th>
-                <th>Top</th><th>Cộng thêm</th><th>Khấu trừ</th><th>Ghi chú</th><th style={{ textAlign: "right" }}>TỔNG</th>
+                <th title="Thưởng xếp hạng & khoản cộng khác — Admin tự nhập">Cộng thêm</th><th>Khấu trừ</th><th>Ghi chú</th><th style={{ textAlign: "right" }}>TỔNG</th>
               </tr></thead>
               <tbody>
                 {data.rows.map((r) => (
@@ -164,19 +164,18 @@ export default function Salary() {
                       {r.offSundays.length > 0 && <div className="muted" style={{ fontSize: 11 }}>Ngày {r.offSundays.join(", ")} là CN — không trừ</div>}
                       {r.offBad.length > 0 && <div style={{ fontSize: 11, color: "var(--red)" }}>Không hiểu: {r.offBad.join(", ")}</div>}
                     </td>
-                    <td>{vnd(r.top)}</td>
                     <td><MoneyCell value={r.extra} disabled={busy} onSave={(v) => adjust(r.id, { extra: v })} /></td>
                     <td><MoneyCell value={r.deduct} disabled={busy} onSave={(v) => adjust(r.id, { deduct: v })} negative /></td>
                     <td><TextCell value={r.note} disabled={busy} onSave={(v) => adjust(r.id, { note: v })} /></td>
                     <td style={{ textAlign: "right", fontWeight: 700, whiteSpace: "nowrap" }}>{vnd(r.total)}</td>
                   </tr>
                 ))}
-                {data.rows.length === 0 && <tr><td colSpan={15} className="muted" style={{ textAlign: "center", padding: 20 }}>Không có nhân viên xử lý đơn nào.</td></tr>}
+                {data.rows.length === 0 && <tr><td colSpan={14} className="muted" style={{ textAlign: "center", padding: 20 }}>Không có nhân viên xử lý đơn nào.</td></tr>}
               </tbody>
               {data.rows.length > 0 && (
                 <tfoot><tr style={{ fontWeight: 700 }}>
                   <td colSpan={2}>Tổng</td><td>{data.totals.orders}</td><td colSpan={2} />
-                  <td>{vnd(data.totals.commission)}</td><td colSpan={3} /><td>{vnd(data.totals.meal)}</td><td colSpan={4} />
+                  <td>{vnd(data.totals.commission)}</td><td colSpan={3} /><td>{vnd(data.totals.meal)}</td><td colSpan={3} />
                   <td style={{ textAlign: "right" }}>{vnd(data.totals.total)}</td>
                 </tr></tfoot>
               )}
@@ -184,7 +183,7 @@ export default function Salary() {
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
             Lương cứng: 100–199 đơn 2tr · 200–299 đơn 3tr · từ 300 đơn 4tr. Thưởng sản lượng: 300 / 400 / 500 / 700 / 1000 đơn → 1 / 3 / 5 / 7 / 9tr.
-            Top 1/2/3 (theo số đơn TC trong nhóm Member) → 5 / 3 / 2tr. Phụ cấp đêm 1,5tr (mặc định có nếu trong kỳ có đơn).
+            Thưởng xếp hạng không tự cộng — nhập vào ô <b>Cộng thêm</b> (cột Hạng chỉ để tham khảo). Phụ cấp đêm 1,5tr (mặc định có nếu trong kỳ có đơn).
             Bữa đêm: tháng này có <b>{data.workNights} ca</b> (đêm T2–T7, không tính đêm Chủ nhật) × {vnd(data.policy.meal)}; ghi ngày nghỉ để trừ, ô "+ca" để cộng ca làm thêm.
           </div>
         </>
