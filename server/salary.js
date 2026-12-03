@@ -18,6 +18,7 @@ export const SALARY_POLICY = {
   // Thưởng sản lượng
   volume: [[0, 0], [300, 1000000], [400, 3000000], [500, 5000000], [700, 7000000], [1000, 9000000]],
   night: 1500000,
+  meal: 50000,          // bữa đêm / ca — ca T2–T7 (không có ca đêm Chủ nhật)
   top: [5000000, 3000000, 2000000],
   capRatio: 2.2,
 };
@@ -38,6 +39,34 @@ export function commissionFor(usd) {
     if (rest <= 0) break;
   }
   return Math.round(c);
+}
+// Ngày trong tháng (1..n) mà ca đêm BẮT ĐẦU — bỏ Chủ nhật (ca 9pm CN không làm).
+const isSunday = (month, d) => new Date(Date.UTC(+month.slice(0, 4), +month.slice(5, 7) - 1, d)).getUTCDay() === 0;
+const daysIn = (month) => new Date(Date.UTC(+month.slice(0, 4), +month.slice(5, 7), 0)).getUTCDate();
+export function workNights(month) {
+  let n = 0; for (let d = 1; d <= daysIn(month); d++) if (!isSunday(month, d)) n++;
+  return n;
+}
+// Ngày nghỉ Admin ghi: "5, 12", "20-22", "05/10", "5/10/2026", "2026-10-05" (phân tách bởi , ; hoặc khoảng trắng).
+// Trả về các ngày hợp lệ thuộc tháng (bỏ trùng); ngày Chủ nhật không trừ vì vốn không có ca.
+export function parseOffDays(text, month) {
+  const n = daysIn(month), mm = +month.slice(5, 7), yy = +month.slice(0, 4);
+  const days = new Set(), bad = [];
+  for (const tok of String(text || "").split(/[,;\s]+/).filter(Boolean)) {
+    let m;
+    if ((m = tok.match(/^(\d{1,2})-(\d{1,2})$/))) {                       // khoảng 20-22
+      const a = +m[1], b = +m[2];
+      if (a >= 1 && b <= n && a <= b) { for (let d = a; d <= b; d++) days.add(d); continue; }
+    } else if ((m = tok.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))) {        // 2026-10-05
+      if (+m[1] === yy && +m[2] === mm && +m[3] >= 1 && +m[3] <= n) { days.add(+m[3]); continue; }
+    } else if ((m = tok.match(/^(\d{1,2})(?:\/(\d{1,2})(?:\/(\d{2,4}))?)?$/))) {   // 5 | 05/10 | 5/10/2026
+      const d = +m[1], okM = !m[2] || +m[2] === mm, okY = !m[3] || +m[3] === yy || +m[3] === yy % 100;
+      if (d >= 1 && d <= n && okM && okY) { days.add(d); continue; }
+    }
+    bad.push(tok);
+  }
+  const list = [...days].sort((a, b) => a - b);
+  return { list, counted: list.filter((d) => !isSunday(month, d)), sundays: list.filter((d) => isSunday(month, d)), bad };
 }
 const step = (table, n) => table.reduce((v, [min, amt]) => (n >= min ? amt : v), 0);
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -133,6 +162,7 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
       .sort(([, a], [, b]) => b.orders - a.orders || a.failCancels - b.failCancels || b.commission - a.commission)
       .map(([id]) => id);
 
+    const nights = workNights(month);
     const rows = members
       .filter((m) => m.active || by[m.id])
       .map((m) => {
@@ -146,6 +176,12 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
         const night = noNight ? 0 : pol.night;
         const top = rank >= 1 && rank <= pol.top.length ? pol.top[rank - 1] : 0;
         const deduct = Number(a.deduct) || 0, extra = Number(a.extra) || 0;
+        // Bữa đêm: số ca = đêm T2–T7 của tháng − ngày nghỉ + ca làm thêm. NV không có đơn & chưa nhập gì → 0.
+        const off = parseOffDays(a.off_days, month);
+        const extraDays = Math.max(0, Number(a.extra_days) || 0);
+        const hasMealInput = !!(a.off_days || extraDays);
+        const mealDays = (u.orders === 0 && !hasMealInput) ? 0 : Math.max(0, nights - off.counted.length + extraDays);
+        const meal = mealDays * pol.meal;
         const handled = u.orders + u.cancels;
         return {
           id: m.id, name: m.name, active: !!m.active, rank: rank || null,
@@ -153,8 +189,10 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
           failRate: handled ? r2((100 * u.failCancels) / handled) : 0,
           amount: r2(u.amount), value: r2(u.value), avgValue: u.orders ? r2(u.value / u.orders) : 0,
           commission: Math.round(u.commission), base, volume, night, noNight, top, deduct, extra, note: a.note || "",
+          offDaysText: a.off_days || "", offDays: off.counted, offSundays: off.sundays, offBad: off.bad,
+          extraDays, mealDays, meal,
           flagged: u.flagged, pending: u.pending,
-          total: Math.round(base + u.commission + volume + night + top + extra - deduct),
+          total: Math.round(base + u.commission + volume + night + meal + top + extra - deduct),
         };
       })
       .sort((a, b) => (a.rank || 1e9) - (b.rank || 1e9) || a.name.localeCompare(b.name));
@@ -162,9 +200,9 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
     flaggedOrders.sort((a, b) => (a.review ? 1 : 0) - (b.review ? 1 : 0) || (b.amount - b.cap) - (a.amount - a.cap));
     const sum = (k) => rows.reduce((s, r) => s + (r[k] || 0), 0);
     return {
-      month, policy: { ...pol, tiers: pol.tiers.map(([w, r]) => [w === Infinity ? null : w, r]) }, flagLabels: FLAG_LABELS,
+      month, workNights: nights, policy: { ...pol, tiers: pol.tiers.map(([w, r]) => [w === Infinity ? null : w, r]) }, flagLabels: FLAG_LABELS,
       rows, flaggedOrders,
-      totals: { orders: sum("orders"), commission: sum("commission"), total: sum("total"), pending: sum("pending"), flagged: sum("flagged") },
+      totals: { orders: sum("orders"), commission: sum("commission"), meal: sum("meal"), total: sum("total"), pending: sum("pending"), flagged: sum("flagged") },
     };
   }
 
@@ -175,18 +213,21 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
   });
 
   app.put("/api/salary/adjust", requireAdmin, (req, res) => {
-    const { month, userId, noNight, deduct, extra, note } = req.body || {};
+    const { month, userId, noNight, deduct, extra, note, offDays, extraDays } = req.body || {};
     if (!/^\d{4}-\d{2}$/.test(String(month || "")) || !userId) return res.status(400).json({ error: "Thiếu tháng / nhân viên" });
     const cur = db.prepare("SELECT * FROM salary_adjustments WHERE period=? AND user_id=?").get(month, userId) || {};
     const num = (v, d) => (v == null ? d : Math.max(0, Number(v) || 0));
-    db.prepare(`INSERT INTO salary_adjustments (period,user_id,no_night,deduct,extra,note,updated_by,updated_at)
-      VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(period,user_id) DO UPDATE SET
+    db.prepare(`INSERT INTO salary_adjustments (period,user_id,no_night,deduct,extra,note,off_days,extra_days,updated_by,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(period,user_id) DO UPDATE SET
       no_night=excluded.no_night, deduct=excluded.deduct, extra=excluded.extra, note=excluded.note,
+      off_days=excluded.off_days, extra_days=excluded.extra_days,
       updated_by=excluded.updated_by, updated_at=excluded.updated_at`)
       .run(month, userId,
         noNight == null ? (cur.no_night ?? null) : (noNight ? 1 : 0),
         num(deduct, cur.deduct || 0), num(extra, cur.extra || 0),
         note == null ? (cur.note || "") : String(note).slice(0, 500),
+        offDays == null ? (cur.off_days || "") : String(offDays).slice(0, 300),
+        extraDays == null ? (cur.extra_days || 0) : Math.min(31, Math.round(num(extraDays, 0))),
         req.user.name, Date.now());
     res.json({ ok: true });
   });

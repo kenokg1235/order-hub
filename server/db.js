@@ -435,6 +435,10 @@ CREATE TABLE IF NOT EXISTS salary_reviews (
   at         INTEGER NOT NULL
 );
 `);
+// Bữa đêm 50k/ca: số ca mặc định = các đêm T2–T7 trong tháng (trừ đêm Chủ nhật);
+// off_days = ngày nghỉ Admin ghi (vd "5, 12, 20-22") → trừ; extra_days = ca làm thêm → cộng.
+ensureColumn("salary_adjustments", "off_days", "TEXT DEFAULT ''");
+ensureColumn("salary_adjustments", "extra_days", "INTEGER DEFAULT 0");
 
 // ── Seed defaults ────────────────────────────────────────────────────────────
 function seedSetting(key, value) {
