@@ -151,7 +151,9 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
 
       const perOrder = isPerOrder(o.claimed_by);
       const payFor = (v) => (perOrder ? perOrderPay(v) : commissionFor(v));
-      const commission = payFor(value);
+      // Không nhập Số tiền → 0đ (kể cả phần cố định), trừ khi Admin review nhập giá trị khác.
+      const noAmount = amount <= 0;
+      const commission = noAmount && rv?.decision !== "custom" ? 0 : payFor(value);
       const u = U(o.claimed_by);
       u.orders++; u.amount += amount; u.value += value; u.commission += commission;
       if (flags.length) {
@@ -159,7 +161,7 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
         flaggedOrders.push({
           id: o.id, orderNo: o.order_no || o.id, store: o.store || "", userId: o.claimed_by, userName: nameOf[o.claimed_by] || "—",
           profit: r2(profit), amount, rows: o.rows_n, qty: o.qty || "", ratio: profit > 0 ? r2(amount / profit) : null,
-          cap, value, commission, fullCommission: payFor(amount), flags,
+          cap, value, commission, fullCommission: noAmount ? 0 : payFor(amount), flags,
           review: rv ? { decision: rv.decision, value: rv.value, note: rv.note, by: rv.by_name, at: rv.at } : null,
           staleReview: !rv && reviews.has(o.id),
           edits: allEdits.get(o.id) || [],

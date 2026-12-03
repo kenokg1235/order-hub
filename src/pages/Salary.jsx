@@ -110,7 +110,7 @@ export default function Salary() {
         <>
           {pendingTotal > 0 && (
             <div className="card" style={{ padding: "8px 12px", marginBottom: 10, background: "#fff7e6", borderColor: "#f5c26b" }}>
-              ⚠ Còn <b>{pendingTotal}</b> đơn bị gắn cờ chưa review — hoa hồng các đơn này đang tính theo mức trần (hoặc chỉ 15.000đ nếu thiếu profit/số tiền).{" "}
+              ⚠ Còn <b>{pendingTotal}</b> đơn bị gắn cờ chưa review — hoa hồng các đơn này đang tính theo mức trần (chỉ 15.000đ nếu thiếu profit; <b>0đ nếu không nhập số tiền</b>).{" "}
               <a href="#" onClick={(e) => { e.preventDefault(); setTab("review"); setFState("pending"); }}>Review ngay</a>
             </div>
           )}
@@ -158,9 +158,8 @@ export default function Salary() {
                     {r.payMode === "perOrder" ? <td className="muted">—</td> : <td style={{ minWidth: 190 }}>
                       <div style={{ fontWeight: 600, whiteSpace: "nowrap" }}>{r.mealDays} ca · {vnd(r.meal)}</div>
                       <div className="row" style={{ gap: 4, marginTop: 3, flexWrap: "nowrap" }}>
-                        <TextCell value={r.offDaysText} disabled={busy} width={92} placeholder="Nghỉ: 5, 12…"
-                          title="Ngày nghỉ trong tháng — vd: 5, 12, 20-22 hoặc 05/10. Mỗi ngày trừ 1 ca."
-                          onSave={(v) => adjust(r.id, { offDays: v })} />
+                        <OffDaysPicker month={month} days={r.offDays} disabled={busy} name={r.name}
+                          onSave={(list) => adjust(r.id, { offDays: list.join(", ") })} />
                         <MoneyCell value={r.extraDays} disabled={busy} width={52} placeholder="+ca"
                           title="Số ca làm thêm (vd làm đêm Chủ nhật)" onSave={(v) => adjust(r.id, { extraDays: v })} />
                       </div>
@@ -192,7 +191,7 @@ export default function Salary() {
           <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
             Lương cứng: 100–199 đơn 2tr · 200–299 đơn 3tr · từ 300 đơn 4tr. Thưởng sản lượng: 300 / 400 / 500 / 700 / 1000 đơn → 1 / 3 / 5 / 7 / 9tr.
             Thưởng xếp hạng không tự cộng — nhập vào ô <b>Cộng thêm</b> (cột Hạng chỉ để tham khảo). Phụ cấp đêm 1,5tr (mặc định có nếu trong kỳ có đơn).
-            Bữa đêm: tháng này có <b>{data.workNights} ca</b> (đêm T2–T7, không tính đêm Chủ nhật) × {vnd(data.policy.meal)}; ghi ngày nghỉ để trừ, ô "+ca" để cộng ca làm thêm.
+            Bữa đêm: tháng này có <b>{data.workNights} ca</b> (đêm T2–T7, không tính đêm Chủ nhật) × {vnd(data.policy.meal)}; bấm 📅 tick ngày nghỉ trên lịch để trừ, ô "+ca" để cộng ca làm thêm.
             <br /><b>Tính theo đơn</b> (chọn dưới tên NV): chỉ tính tiền theo giá trị từng đơn — dưới 100$ 50.000đ · 100–199$ 100.000đ · 200–299$ 200.000đ · 300–399$ 300.000đ… (cứ thêm 100$ cộng 100.000đ);
             không lương cứng, thưởng sản lượng, bữa đêm (phụ cấp đêm mặc định bỏ, tick nếu cần).
           </div>
@@ -287,13 +286,78 @@ export default function Salary() {
             </table>
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
-            <b>Số tiền vượt ngưỡng</b>: Số tiền &gt; Profit × {data.policy.capRatio}. <b>Thiếu profit</b>: không có Profit để đối chiếu (chưa review → chỉ tính 15.000đ).{" "}
+            <b>Số tiền vượt ngưỡng</b>: Số tiền &gt; Profit × {data.policy.capRatio}. <b>Thiếu profit</b>: không có Profit để đối chiếu (chưa review → chỉ tính 15.000đ). <b>Thiếu số tiền</b>: không nhập Số tiền → <b>0đ</b> (chọn "Khác…" để nhập giá trị nếu cần).{" "}
             <b>Nhiều dòng xử lý</b>: đơn có từ 2 dòng mua có số tiền. <b>Sửa số tiền sau khi chốt</b>: Số tiền bị sửa / thêm dòng mua sau lúc đơn lên Đã Up.{" "}
             Nếu Số tiền bị sửa sau khi đã duyệt, đơn tự quay về <b>chưa review</b>.
           </div>
         </>
       )}
     </div>
+  );
+}
+
+// Lịch tháng để tick ngày nghỉ (mỗi ngày trừ 1 ca bữa đêm). Chủ nhật vốn không có ca → khóa.
+function OffDaysPicker({ month, days, onSave, disabled, name }) {
+  const [pos, setPos] = useState(null);                 // vị trí popup (fixed) — null = đóng
+  const [sel, setSel] = useState(new Set());
+  const ref = React.useRef(null);
+  const y = +month.slice(0, 4), m = +month.slice(5, 7);
+  const n = new Date(y, m, 0).getDate();
+  const lead = (new Date(y, m - 1, 1).getDay() + 6) % 7;  // tuần bắt đầu Thứ 2
+  const isSun = (d) => new Date(y, m - 1, d).getDay() === 0;
+
+  useEffect(() => {
+    if (!pos) return;
+    const close = (e) => { if (ref.current && !ref.current.contains(e.target)) setPos(null); };
+    const esc = (e) => e.key === "Escape" && setPos(null);
+    const scroll = (e) => { if (!ref.current?.contains(e.target)) setPos(null); };   // popup fixed → đóng khi cuộn trang/bảng
+    document.addEventListener("mousedown", close); document.addEventListener("keydown", esc);
+    window.addEventListener("scroll", scroll, true);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); window.removeEventListener("scroll", scroll, true); };
+  }, [pos]);
+
+  function open(e) {
+    const b = e.currentTarget.getBoundingClientRect();
+    const W = 238, H = 290;
+    setSel(new Set(days));
+    setPos({ left: Math.max(8, Math.min(b.left, window.innerWidth - W - 8)), top: b.bottom + H > window.innerHeight ? Math.max(8, b.top - H - 4) : b.bottom + 4 });
+  }
+  const toggle = (d) => setSel((s) => { const t = new Set(s); t.has(d) ? t.delete(d) : t.add(d); return t; });
+  const cells = [...Array(lead).fill(0), ...Array.from({ length: n }, (_, i) => i + 1)];
+
+  return (
+    <span ref={ref}>
+      <button type="button" className="btn sm" disabled={disabled} onClick={(e) => (pos ? setPos(null) : open(e))}
+        title={days.length ? "Ngày nghỉ: " + days.join(", ") : "Tick ngày nghỉ trên lịch"} style={{ whiteSpace: "nowrap" }}>
+        📅 {days.length ? `Nghỉ ${days.length}` : "Ngày nghỉ"}
+      </button>
+      {pos && (
+        <div className="card" style={{ position: "fixed", left: pos.left, top: pos.top, zIndex: 1000, width: 238, padding: 10, boxShadow: "0 6px 24px rgba(0,0,0,.18)", background: "var(--panel, #fff)" }}>
+          <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 13 }}>Ngày nghỉ · {name} · {m}/{y}</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 3, fontSize: 12, textAlign: "center" }}>
+            {["T2", "T3", "T4", "T5", "T6", "T7", "CN"].map((d) => <div key={d} className="muted" style={{ fontWeight: 600 }}>{d}</div>)}
+            {cells.map((d, i) => {
+              if (!d) return <div key={"e" + i} />;
+              const sun = isSun(d), on = sel.has(d);
+              return (
+                <button key={d} type="button" disabled={sun} onClick={() => toggle(d)}
+                  title={sun ? "Chủ nhật — không có ca" : on ? "Bỏ nghỉ" : "Đánh dấu nghỉ"}
+                  style={{ padding: "5px 0", borderRadius: 5, cursor: sun ? "not-allowed" : "pointer", fontSize: 12,
+                    border: "1px solid " + (on ? "var(--red, #d33)" : "rgba(127,127,127,.3)"),
+                    background: on ? "var(--red, #d33)" : sun ? "rgba(127,127,127,.12)" : "transparent",
+                    color: on ? "#fff" : sun ? "rgba(127,127,127,.6)" : "inherit", fontWeight: on ? 700 : 400 }}>{d}</button>
+              );
+            })}
+          </div>
+          <div className="muted" style={{ fontSize: 11, margin: "6px 0" }}>Đã chọn {sel.size} ngày → trừ {sel.size} ca. CN không có ca.</div>
+          <div className="row" style={{ gap: 6, justifyContent: "flex-end" }}>
+            {sel.size > 0 && <button type="button" className="btn sm" onClick={() => setSel(new Set())}>Bỏ hết</button>}
+            <button type="button" className="btn sm" onClick={() => setPos(null)}>Hủy</button>
+            <button type="button" className="btn sm primary" onClick={() => { onSave([...sel].sort((a, b) => a - b)); setPos(null); }}>Lưu</button>
+          </div>
+        </div>
+      )}
+    </span>
   );
 }
 
