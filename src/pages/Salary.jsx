@@ -62,9 +62,9 @@ export default function Salary() {
 
   function exportCsv() {
     if (!data) return;
-    const head = ["Hạng", "Nhân viên", "Đơn TC", "Đơn cancel lỗi NV", "Fail rate %", "Giá trị TB (USD)", "Hoa hồng", "Lương cứng",
+    const head = ["Hạng", "Nhân viên", "Cách tính", "Đơn TC", "Đơn cancel lỗi NV", "Fail rate %", "Giá trị TB (USD)", "Hoa hồng", "Lương cứng",
       "Thưởng sản lượng", "Phụ cấp đêm", "Số ca bữa đêm", "Ngày nghỉ", "Ca làm thêm", "Bữa đêm", "Cộng thêm", "Khấu trừ", "TỔNG", "Đơn chờ review", "Ghi chú"];
-    const lines = [head, ...data.rows.map((r) => [r.rank || "", r.name, r.orders, r.failCancels, r.failRate, r.avgValue, r.commission, r.base,
+    const lines = [head, ...data.rows.map((r) => [r.rank || "", r.name, data.payModes?.[r.payMode] || "", r.orders, r.failCancels, r.failRate, r.avgValue, r.commission, r.base,
       r.volume, r.night, r.mealDays, r.offDays.join(" "), r.extraDays, r.meal, r.extra, r.deduct, r.total, r.pending, r.note])];
     const csv = "﻿" + lines.map((l) => l.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
     const a = document.createElement("a");
@@ -134,20 +134,28 @@ export default function Salary() {
                           <Badge color="amber">{r.pending} chờ review</Badge>
                         </span>
                       )}
+                      <div>
+                        <select className="input" disabled={busy} value={r.payMode}
+                          title="Tính theo đơn: không lương cứng / thưởng SL / bữa đêm; mỗi đơn <100$ 50k · 100–199$ 100k · 200–299$ 200k · 300–399$ 300k… (thêm 100k mỗi 100$)"
+                          style={{ marginTop: 3, padding: "1px 4px", fontSize: 11, height: "auto", width: "auto", fontWeight: 400 }}
+                          onChange={(e) => run(() => api.put("/api/salary/mode", { userId: r.id, mode: e.target.value }))}>
+                          {Object.entries(data.payModes || {}).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                        </select>
+                      </div>
                     </td>
-                    <td>{r.orders}{r.orders > 0 && r.orders < 100 && <div className="muted" style={{ fontSize: 11 }}>chưa đạt 100</div>}</td>
+                    <td>{r.orders}{r.payMode !== "perOrder" && r.orders > 0 && r.orders < 100 && <div className="muted" style={{ fontSize: 11 }}>chưa đạt 100</div>}</td>
                     <td style={{ color: r.failRate > 7 ? "var(--red)" : undefined }}>{r.failRate}%</td>
                     <td>{usd(r.avgValue)}</td>
-                    <td>{vnd(r.commission)}</td>
-                    <td>{vnd(r.base)}</td>
-                    <td>{vnd(r.volume)}</td>
+                    <td>{vnd(r.commission)}{r.payMode === "perOrder" && <div className="muted" style={{ fontSize: 11 }}>tính theo đơn</div>}</td>
+                    <td>{r.payMode === "perOrder" ? <span className="muted">—</span> : vnd(r.base)}</td>
+                    <td>{r.payMode === "perOrder" ? <span className="muted">—</span> : vnd(r.volume)}</td>
                     <td>
                       <label style={{ display: "flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}>
                         <input type="checkbox" checked={!r.noNight} disabled={busy} onChange={(e) => adjust(r.id, { noNight: !e.target.checked })} />
                         {vnd(r.night)}
                       </label>
                     </td>
-                    <td style={{ minWidth: 190 }}>
+                    {r.payMode === "perOrder" ? <td className="muted">—</td> : <td style={{ minWidth: 190 }}>
                       <div style={{ fontWeight: 600, whiteSpace: "nowrap" }}>{r.mealDays} ca · {vnd(r.meal)}</div>
                       <div className="row" style={{ gap: 4, marginTop: 3, flexWrap: "nowrap" }}>
                         <TextCell value={r.offDaysText} disabled={busy} width={92} placeholder="Nghỉ: 5, 12…"
@@ -163,7 +171,7 @@ export default function Salary() {
                       )}
                       {r.offSundays.length > 0 && <div className="muted" style={{ fontSize: 11 }}>Ngày {r.offSundays.join(", ")} là CN — không trừ</div>}
                       {r.offBad.length > 0 && <div style={{ fontSize: 11, color: "var(--red)" }}>Không hiểu: {r.offBad.join(", ")}</div>}
-                    </td>
+                    </td>}
                     <td><MoneyCell value={r.extra} disabled={busy} onSave={(v) => adjust(r.id, { extra: v })} /></td>
                     <td><MoneyCell value={r.deduct} disabled={busy} onSave={(v) => adjust(r.id, { deduct: v })} negative /></td>
                     <td><TextCell value={r.note} disabled={busy} onSave={(v) => adjust(r.id, { note: v })} /></td>
@@ -185,6 +193,8 @@ export default function Salary() {
             Lương cứng: 100–199 đơn 2tr · 200–299 đơn 3tr · từ 300 đơn 4tr. Thưởng sản lượng: 300 / 400 / 500 / 700 / 1000 đơn → 1 / 3 / 5 / 7 / 9tr.
             Thưởng xếp hạng không tự cộng — nhập vào ô <b>Cộng thêm</b> (cột Hạng chỉ để tham khảo). Phụ cấp đêm 1,5tr (mặc định có nếu trong kỳ có đơn).
             Bữa đêm: tháng này có <b>{data.workNights} ca</b> (đêm T2–T7, không tính đêm Chủ nhật) × {vnd(data.policy.meal)}; ghi ngày nghỉ để trừ, ô "+ca" để cộng ca làm thêm.
+            <br /><b>Tính theo đơn</b> (chọn dưới tên NV): chỉ tính tiền theo giá trị từng đơn — dưới 100$ 50.000đ · 100–199$ 100.000đ · 200–299$ 200.000đ · 300–399$ 300.000đ… (cứ thêm 100$ cộng 100.000đ);
+            không lương cứng, thưởng sản lượng, bữa đêm (phụ cấp đêm mặc định bỏ, tick nếu cần).
           </div>
         </>
       )}

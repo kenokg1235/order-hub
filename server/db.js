@@ -434,6 +434,13 @@ CREATE TABLE IF NOT EXISTS salary_reviews (
   by_name    TEXT DEFAULT '',
   at         INTEGER NOT NULL
 );
+-- Cách tính lương riêng từng NV (không theo kỳ): progressive = bảng lương chuẩn; perOrder = chỉ tiền theo đơn.
+CREATE TABLE IF NOT EXISTS salary_profiles (
+  user_id    TEXT PRIMARY KEY,
+  mode       TEXT NOT NULL DEFAULT 'progressive',
+  updated_by TEXT DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
 `);
 // Bữa đêm 50k/ca: số ca mặc định = các đêm T2–T7 trong tháng (trừ đêm Chủ nhật);
 // off_days = ngày nghỉ Admin ghi (vd "5, 12, 20-22") → trừ; extra_days = ca làm thêm → cộng.

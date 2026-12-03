@@ -21,7 +21,12 @@ export const SALARY_POLICY = {
   night: 1500000,
   meal: 50000,          // bữa đêm / ca — ca T2–T7 (không có ca đêm Chủ nhật)
   capRatio: 2.2,
+  // Chế độ "Tính theo đơn" (NV riêng, vd D99): không lương cứng / thưởng SL / phụ cấp / bữa đêm,
+  // mỗi đơn: dưới 100$ → 50k; từ 100$ trở lên → 100k cho mỗi 100$ trọn
+  // (100–199 → 100k, 200–299 → 200k, 300–399 → 300k, … tính lên).
+  perOrder: { under100: 50000, per100: 100000 },
 };
+export const PAY_MODES = { progressive: "Bảng lương chuẩn", perOrder: "Tính theo đơn" };
 
 export const FLAG_LABELS = {
   over: "Số tiền vượt ngưỡng",
@@ -31,6 +36,11 @@ export const FLAG_LABELS = {
   noAmount: "Thiếu số tiền",
 };
 
+export function perOrderPay(usd) {
+  const v = Math.max(0, Number(usd) || 0);
+  const { under100, per100 } = SALARY_POLICY.perOrder;
+  return v < 100 ? under100 : Math.floor(v / 100) * per100;
+}
 export function commissionFor(usd) {
   let rest = Math.max(0, Number(usd) || 0), c = SALARY_POLICY.fixedPerOrder;
   for (const [width, rate] of SALARY_POLICY.tiers) {
@@ -114,6 +124,8 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
     const reviews = new Map(db.prepare("SELECT * FROM salary_reviews").all().map((r) => [r.order_id, r]));
     const adjs = new Map(db.prepare("SELECT * FROM salary_adjustments WHERE period=?").all(month).map((a) => [a.user_id, a]));
     const nameOf = Object.fromEntries(members.map((m) => [m.id, m.name]));
+    const modeOf = new Map(db.prepare("SELECT user_id, mode FROM salary_profiles").all().map((p) => [p.user_id, p.mode]));
+    const isPerOrder = (id) => modeOf.get(id) === "perOrder";
 
     const by = {};
     const U = (id) => by[id] || (by[id] = { orders: 0, amount: 0, value: 0, commission: 0, cancels: 0, failCancels: 0, flagged: 0, pending: 0 });
@@ -137,7 +149,9 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
       else value = flags.length ? capped : amount;
       value = r2(value);
 
-      const commission = commissionFor(value);
+      const perOrder = isPerOrder(o.claimed_by);
+      const payFor = (v) => (perOrder ? perOrderPay(v) : commissionFor(v));
+      const commission = payFor(value);
       const u = U(o.claimed_by);
       u.orders++; u.amount += amount; u.value += value; u.commission += commission;
       if (flags.length) {
@@ -145,7 +159,7 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
         flaggedOrders.push({
           id: o.id, orderNo: o.order_no || o.id, store: o.store || "", userId: o.claimed_by, userName: nameOf[o.claimed_by] || "—",
           profit: r2(profit), amount, rows: o.rows_n, qty: o.qty || "", ratio: profit > 0 ? r2(amount / profit) : null,
-          cap, value, commission, fullCommission: commissionFor(amount), flags,
+          cap, value, commission, fullCommission: payFor(amount), flags,
           review: rv ? { decision: rv.decision, value: rv.value, note: rv.note, by: rv.by_name, at: rv.at } : null,
           staleReview: !rv && reviews.has(o.id),
           edits: allEdits.get(o.id) || [],
@@ -169,21 +183,23 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
         const u = by[m.id] || U(m.id);
         const a = adjs.get(m.id) || {};
         const rank = ranked.indexOf(m.id) + 1;
-        const base = step(pol.base, u.orders);
-        const volume = step(pol.volume, u.orders);
-        // Phụ cấp đêm: mặc định có nếu trong kỳ có đơn; Admin bỏ tick khi NV không đủ ngày.
-        const noNight = a.no_night != null ? !!a.no_night : u.orders === 0;
+        const perOrder = isPerOrder(m.id);
+        const base = perOrder ? 0 : step(pol.base, u.orders);
+        const volume = perOrder ? 0 : step(pol.volume, u.orders);
+        // Phụ cấp đêm: mặc định có nếu trong kỳ có đơn (NV "Tính theo đơn" mặc định không có);
+        // Admin tick / bỏ tick để đổi.
+        const noNight = a.no_night != null ? !!a.no_night : (perOrder || u.orders === 0);
         const night = noNight ? 0 : pol.night;
         const deduct = Number(a.deduct) || 0, extra = Number(a.extra) || 0;
         // Bữa đêm: số ca = đêm T2–T7 của tháng − ngày nghỉ + ca làm thêm. NV không có đơn & chưa nhập gì → 0.
         const off = parseOffDays(a.off_days, month);
         const extraDays = Math.max(0, Number(a.extra_days) || 0);
         const hasMealInput = !!(a.off_days || extraDays);
-        const mealDays = (u.orders === 0 && !hasMealInput) ? 0 : Math.max(0, nights - off.counted.length + extraDays);
+        const mealDays = perOrder || (u.orders === 0 && !hasMealInput) ? 0 : Math.max(0, nights - off.counted.length + extraDays);
         const meal = mealDays * pol.meal;
         const handled = u.orders + u.cancels;
         return {
-          id: m.id, name: m.name, active: !!m.active, rank: rank || null,
+          id: m.id, name: m.name, active: !!m.active, rank: rank || null, payMode: perOrder ? "perOrder" : "progressive",
           orders: u.orders, cancels: u.cancels, failCancels: u.failCancels,
           failRate: handled ? r2((100 * u.failCancels) / handled) : 0,
           amount: r2(u.amount), value: r2(u.value), avgValue: u.orders ? r2(u.value / u.orders) : 0,
@@ -199,7 +215,7 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
     flaggedOrders.sort((a, b) => (a.review ? 1 : 0) - (b.review ? 1 : 0) || (b.amount - b.cap) - (a.amount - a.cap));
     const sum = (k) => rows.reduce((s, r) => s + (r[k] || 0), 0);
     return {
-      month, workNights: nights, policy: { ...pol, tiers: pol.tiers.map(([w, r]) => [w === Infinity ? null : w, r]) }, flagLabels: FLAG_LABELS,
+      month, workNights: nights, payModes: PAY_MODES, policy: { ...pol, tiers: pol.tiers.map(([w, r]) => [w === Infinity ? null : w, r]) }, flagLabels: FLAG_LABELS,
       rows, flaggedOrders,
       totals: { orders: sum("orders"), commission: sum("commission"), meal: sum("meal"), total: sum("total"), pending: sum("pending"), flagged: sum("flagged") },
     };
@@ -258,6 +274,16 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
     if (!["approve", "cap", "clear"].includes(decision)) return res.status(400).json({ error: "Quyết định không hợp lệ" });
     db.transaction(() => { for (const id of orderIds.slice(0, 2000)) saveReview(String(id), decision, 0, note, req.user.name); })();
     res.json({ ok: true, count: Math.min(orderIds.length, 2000) });
+  });
+
+  app.put("/api/salary/mode", requireAdmin, (req, res) => {
+    const { userId, mode } = req.body || {};
+    if (!userId || !PAY_MODES[mode]) return res.status(400).json({ error: "Thiếu nhân viên / cách tính không hợp lệ" });
+    if (!db.prepare("SELECT 1 FROM users WHERE id=? AND role='Member'").get(userId)) return res.status(404).json({ error: "Không tìm thấy nhân viên" });
+    db.prepare(`INSERT INTO salary_profiles (user_id,mode,updated_by,updated_at) VALUES (?,?,?,?)
+      ON CONFLICT(user_id) DO UPDATE SET mode=excluded.mode, updated_by=excluded.updated_by, updated_at=excluded.updated_at`)
+      .run(userId, mode, req.user.name, Date.now());
+    res.json({ ok: true });
   });
 
   app.put("/api/salary/config", requireAdmin, (req, res) => {
