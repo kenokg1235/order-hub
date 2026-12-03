@@ -411,6 +411,31 @@ CREATE INDEX IF NOT EXISTS idx_claimreq_order ON claim_requests(order_id);
 CREATE INDEX IF NOT EXISTS idx_claimreq_status ON claim_requests(status);
 `);
 
+// Tổng kết lương (chỉ Admin): điều chỉnh theo kỳ + review đơn bị gắn cờ chống gian lận "Số tiền".
+// KHÔNG lưu trong settings vì /api/settings mọi vai trò đều đọc được.
+db.exec(`
+CREATE TABLE IF NOT EXISTS salary_adjustments (
+  period     TEXT NOT NULL,              -- "YYYY-MM" (tháng của đơn)
+  user_id    TEXT NOT NULL,
+  no_night   INTEGER,                    -- 1 = không đủ ngày → không phụ cấp đêm; 0 = có; NULL = mặc định (có nếu có đơn)
+  deduct     REAL NOT NULL DEFAULT 0,    -- khấu trừ (đi muộn, vắng ca…) — VND
+  extra      REAL NOT NULL DEFAULT 0,    -- cộng thêm khác — VND
+  note       TEXT DEFAULT '',
+  updated_by TEXT DEFAULT '',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (period, user_id)
+);
+CREATE TABLE IF NOT EXISTS salary_reviews (
+  order_id   TEXT PRIMARY KEY,
+  decision   TEXT NOT NULL,              -- approve (tính đủ số tiền) | cap (giữ mức trần) | custom (giá trị Admin nhập)
+  value      REAL DEFAULT 0,             -- USD, dùng khi decision = custom
+  amount_at  REAL DEFAULT 0,             -- tổng Số tiền lúc duyệt → số tiền đổi sau đó thì review hết hiệu lực
+  note       TEXT DEFAULT '',
+  by_name    TEXT DEFAULT '',
+  at         INTEGER NOT NULL
+);
+`);
+
 // ── Seed defaults ────────────────────────────────────────────────────────────
 function seedSetting(key, value) {
   if (!db.prepare("SELECT 1 FROM settings WHERE key=?").get(key))

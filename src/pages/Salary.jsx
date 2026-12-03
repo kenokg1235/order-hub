@@ -1,0 +1,293 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { api } from "../api.js";
+import { Button, Badge } from "../ui.jsx";
+
+// Tổng kết lương cuối kỳ cho nhân viên xử lý đơn (role Member — không gồm Leader). Chỉ Admin.
+// Công thức + chống gian lận "Số tiền": xem server/salary.js.
+const vnd = (n) => Math.round(n || 0).toLocaleString("vi-VN") + " đ";
+const usd = (n) => "$" + (Math.round((n || 0) * 100) / 100).toLocaleString("en-US");
+const DECISION_LABEL = { approve: "Duyệt (tính đủ)", cap: "Giữ mức trần", custom: "Giá trị khác" };
+const FLAG_COLOR = { over: "red", noProfit: "amber", multi: "amber", lateEdit: "red", noAmount: "" };
+
+export default function Salary() {
+  const [months, setMonths] = useState([]);
+  const [month, setMonth] = useState("");
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState("summary");               // summary | review
+  const [fUser, setFUser] = useState("");
+  const [fFlag, setFFlag] = useState("");
+  const [fState, setFState] = useState("pending");          // pending | reviewed | all
+  const [openEdits, setOpenEdits] = useState(null);
+
+  useEffect(() => {
+    api.get("/api/months").then((r) => { setMonths(r.months || []); setMonth(r.activeMonth || (r.months || [])[0] || ""); })
+      .catch((e) => setErr(e.message));
+  }, []);
+  async function load(m = month) {
+    if (!m) return;
+    try { setData(await api.get(`/api/salary?month=${encodeURIComponent(m)}`)); setErr(""); } catch (e) { setErr(e.message); }
+  }
+  useEffect(() => { load(month); }, [month]);
+
+  async function run(fn) {
+    setBusy(true);
+    try { await fn(); await load(); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  }
+  const adjust = (userId, patch) => run(() => api.put("/api/salary/adjust", { month, userId, ...patch }));
+  const review = (orderId, decision, extra = {}) => run(() => api.put("/api/salary/review", { orderId, decision, ...extra }));
+
+  function askCustom(o) {
+    const v = prompt(`Giá trị tính hoa hồng cho đơn ${o.orderNo} (USD).\nSố tiền nhập: ${usd(o.amount)} · Profit: ${usd(o.profit)} · Mức trần: ${usd(o.cap)}`, String(o.cap || o.amount || ""));
+    if (v == null) return;
+    const n = Number(String(v).replace(/[$,\s]/g, ""));
+    if (!(n >= 0)) { setErr("Giá trị không hợp lệ"); return; }
+    const note = prompt("Ghi chú (không bắt buộc):", "") || "";
+    review(o.id, "custom", { value: n, note });
+  }
+
+  const flagged = data?.flaggedOrders || [];
+  const shown = useMemo(() => flagged.filter((o) =>
+    (!fUser || o.userId === fUser) && (!fFlag || o.flags.includes(fFlag)) &&
+    (fState === "all" || (fState === "pending" ? !o.review : !!o.review))), [flagged, fUser, fFlag, fState]);
+
+  function bulk(decision) {
+    const ids = shown.filter((o) => (decision === "clear" ? !!o.review : !o.review)).map((o) => o.id);
+    if (!ids.length) return;
+    const label = decision === "approve" ? "DUYỆT (tính đủ số tiền nhập)" : decision === "cap" ? "GIỮ MỨC TRẦN" : "BỎ REVIEW";
+    if (!confirm(`${label} cho ${ids.length} đơn đang lọc?`)) return;
+    run(() => api.put("/api/salary/review-bulk", { orderIds: ids, decision }));
+  }
+
+  function exportCsv() {
+    if (!data) return;
+    const head = ["Hạng", "Nhân viên", "Đơn TC", "Đơn cancel lỗi NV", "Fail rate %", "Giá trị TB (USD)", "Hoa hồng", "Lương cứng",
+      "Thưởng sản lượng", "Phụ cấp đêm", "Thưởng Top", "Cộng thêm", "Khấu trừ", "TỔNG", "Đơn chờ review", "Ghi chú"];
+    const lines = [head, ...data.rows.map((r) => [r.rank || "", r.name, r.orders, r.failCancels, r.failRate, r.avgValue, r.commission, r.base,
+      r.volume, r.night, r.top, r.extra, r.deduct, r.total, r.pending, r.note])];
+    const csv = "﻿" + lines.map((l) => l.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    a.download = `luong-${month}.csv`; a.click(); URL.revokeObjectURL(a.href);
+  }
+
+  async function editRatio() {
+    const v = prompt("Hệ số trần: Số tiền tối đa được tính = Profit × hệ số.\n(Bình thường Số tiền ≈ 1,9 × Profit)", String(data?.policy?.capRatio || 2.2));
+    if (v == null) return;
+    run(() => api.put("/api/salary/config", { capRatio: Number(String(v).replace(",", ".")) }));
+  }
+
+  const pol = data?.policy;
+  const pendingTotal = data?.totals?.pending || 0;
+
+  return (
+    <div>
+      <div className="row" style={{ marginBottom: 6, gap: 8, flexWrap: "wrap" }}>
+        <h2 style={{ margin: 0 }}>💵 Tổng kết lương</h2>
+        <div className="spacer" />
+        <select className="input" style={{ maxWidth: 180 }} value={month} onChange={(e) => setMonth(e.target.value)} title="Tháng của đơn (khớp Sheet Con / Leaderboard)">
+          {months.map((m) => <option key={m} value={m}>Tháng {m.slice(5)}/{m.slice(0, 4)}</option>)}
+        </select>
+        <Button sm onClick={exportCsv} disabled={!data}>⬇ Xuất CSV</Button>
+      </div>
+      <div className="muted" style={{ marginBottom: 12 }}>
+        Chỉ tính <b>nhân viên xử lý đơn (role Member)</b>, không gồm Leader. Đơn thành công = đơn <b>Đã Up</b> có người nhận, theo <b>tháng của đơn</b>.
+        Giá trị đơn = tổng cột <b>Số tiền</b>. Hoa hồng/đơn = 15.000đ + lũy tiến 200/250/300/350/400 đ/USD.
+        Đơn bị gắn cờ chỉ được tính tới <b>mức trần = Profit × {pol?.capRatio ?? "…"}</b>{" "}
+        <a href="#" onClick={(e) => { e.preventDefault(); editRatio(); }}>(đổi hệ số)</a> cho tới khi Admin review.
+      </div>
+      {err && <div style={{ color: "var(--red)", marginBottom: 10 }}>{err}</div>}
+
+      <div className="row" style={{ gap: 6, marginBottom: 12 }}>
+        <Button sm variant={tab === "summary" ? "primary" : ""} onClick={() => setTab("summary")}>Bảng lương</Button>
+        <Button sm variant={tab === "review" ? "primary" : ""} onClick={() => setTab("review")}>
+          Review đơn bị gắn cờ {pendingTotal > 0 && <span style={{ marginLeft: 6, background: "var(--red)", color: "#fff", borderRadius: 10, padding: "0 7px", fontSize: 11 }}>{pendingTotal}</span>}
+        </Button>
+      </div>
+
+      {data && tab === "summary" && (
+        <>
+          {pendingTotal > 0 && (
+            <div className="card" style={{ padding: "8px 12px", marginBottom: 10, background: "#fff7e6", borderColor: "#f5c26b" }}>
+              ⚠ Còn <b>{pendingTotal}</b> đơn bị gắn cờ chưa review — hoa hồng các đơn này đang tính theo mức trần (hoặc chỉ 15.000đ nếu thiếu profit/số tiền).{" "}
+              <a href="#" onClick={(e) => { e.preventDefault(); setTab("review"); setFState("pending"); }}>Review ngay</a>
+            </div>
+          )}
+          <div className="card" style={{ padding: 0, overflowX: "auto" }}>
+            <table className="tbl">
+              <thead><tr>
+                <th>Hạng</th><th>Nhân viên</th><th>Đơn TC</th><th>Fail rate</th><th>Giá trị TB</th>
+                <th>Hoa hồng</th><th>Lương cứng</th><th>Thưởng SL</th><th title="Bỏ tick nếu NV không làm đủ ngày">Phụ cấp đêm</th>
+                <th>Top</th><th>Cộng thêm</th><th>Khấu trừ</th><th>Ghi chú</th><th style={{ textAlign: "right" }}>TỔNG</th>
+              </tr></thead>
+              <tbody>
+                {data.rows.map((r) => (
+                  <tr key={r.id} style={{ opacity: r.active ? 1 : 0.65 }}>
+                    <td style={{ textAlign: "center" }}>{r.rank && r.rank <= 3 ? ["🥇", "🥈", "🥉"][r.rank - 1] : (r.rank || "—")}</td>
+                    <td style={{ fontWeight: 600, whiteSpace: "nowrap" }}>
+                      {r.name}{!r.active && <span className="muted" style={{ fontWeight: 400 }}> (đã nghỉ)</span>}
+                      {r.pending > 0 && (
+                        <span style={{ marginLeft: 6, cursor: "pointer" }} title="Đơn chờ review"
+                          onClick={() => { setFUser(r.id); setFState("pending"); setTab("review"); }}>
+                          <Badge color="amber">{r.pending} chờ review</Badge>
+                        </span>
+                      )}
+                    </td>
+                    <td>{r.orders}{r.orders > 0 && r.orders < 100 && <div className="muted" style={{ fontSize: 11 }}>chưa đạt 100</div>}</td>
+                    <td style={{ color: r.failRate > 7 ? "var(--red)" : undefined }}>{r.failRate}%</td>
+                    <td>{usd(r.avgValue)}</td>
+                    <td>{vnd(r.commission)}</td>
+                    <td>{vnd(r.base)}</td>
+                    <td>{vnd(r.volume)}</td>
+                    <td>
+                      <label style={{ display: "flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}>
+                        <input type="checkbox" checked={!r.noNight} disabled={busy} onChange={(e) => adjust(r.id, { noNight: !e.target.checked })} />
+                        {vnd(r.night)}
+                      </label>
+                    </td>
+                    <td>{vnd(r.top)}</td>
+                    <td><MoneyCell value={r.extra} disabled={busy} onSave={(v) => adjust(r.id, { extra: v })} /></td>
+                    <td><MoneyCell value={r.deduct} disabled={busy} onSave={(v) => adjust(r.id, { deduct: v })} negative /></td>
+                    <td><TextCell value={r.note} disabled={busy} onSave={(v) => adjust(r.id, { note: v })} /></td>
+                    <td style={{ textAlign: "right", fontWeight: 700, whiteSpace: "nowrap" }}>{vnd(r.total)}</td>
+                  </tr>
+                ))}
+                {data.rows.length === 0 && <tr><td colSpan={14} className="muted" style={{ textAlign: "center", padding: 20 }}>Không có nhân viên xử lý đơn nào.</td></tr>}
+              </tbody>
+              {data.rows.length > 0 && (
+                <tfoot><tr style={{ fontWeight: 700 }}>
+                  <td colSpan={2}>Tổng</td><td>{data.totals.orders}</td><td colSpan={2} />
+                  <td>{vnd(data.totals.commission)}</td><td colSpan={7} />
+                  <td style={{ textAlign: "right" }}>{vnd(data.totals.total)}</td>
+                </tr></tfoot>
+              )}
+            </table>
+          </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
+            Lương cứng: 100–199 đơn 2tr · 200–299 đơn 3tr · từ 300 đơn 4tr. Thưởng sản lượng: 300 / 400 / 500 / 700 / 1000 đơn → 1 / 3 / 5 / 7 / 9tr.
+            Top 1/2/3 (theo số đơn TC trong nhóm Member) → 5 / 3 / 2tr. Phụ cấp đêm 1,5tr (mặc định có nếu trong kỳ có đơn).
+          </div>
+        </>
+      )}
+
+      {data && tab === "review" && (
+        <>
+          <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+            <select className="input" style={{ maxWidth: 180 }} value={fUser} onChange={(e) => setFUser(e.target.value)}>
+              <option value="">Mọi nhân viên</option>
+              {data.rows.filter((r) => r.flagged > 0).map((r) => <option key={r.id} value={r.id}>{r.name} ({r.flagged})</option>)}
+            </select>
+            <select className="input" style={{ maxWidth: 210 }} value={fFlag} onChange={(e) => setFFlag(e.target.value)}>
+              <option value="">Mọi loại cờ</option>
+              {Object.entries(data.flagLabels).map(([k, l]) => <option key={k} value={k}>{l} ({flagged.filter((o) => o.flags.includes(k)).length})</option>)}
+            </select>
+            <select className="input" style={{ maxWidth: 160 }} value={fState} onChange={(e) => setFState(e.target.value)}>
+              <option value="pending">Chưa review</option>
+              <option value="reviewed">Đã review</option>
+              <option value="all">Tất cả</option>
+            </select>
+            <Badge color="blue">{shown.length} đơn</Badge>
+            <div className="spacer" />
+            <Button sm disabled={busy || !shown.some((o) => !o.review)} onClick={() => bulk("approve")}>✔ Duyệt tất cả đang lọc</Button>
+            <Button sm disabled={busy || !shown.some((o) => !o.review)} onClick={() => bulk("cap")}>Giữ mức trần tất cả</Button>
+            <Button sm disabled={busy || !shown.some((o) => o.review)} onClick={() => bulk("clear")}>Bỏ review</Button>
+          </div>
+          <div className="card" style={{ padding: 0, overflowX: "auto" }}>
+            <table className="tbl">
+              <thead><tr>
+                <th>Đơn</th><th>Nhân viên</th><th>Cờ</th><th>Số tiền</th><th>Profit</th><th>Tỷ lệ</th><th>Mức trần</th>
+                <th>Dòng mua / SL</th><th>Tính hoa hồng theo</th><th>Hoa hồng</th><th>Quyết định</th>
+              </tr></thead>
+              <tbody>
+                {shown.map((o) => (
+                  <React.Fragment key={o.id}>
+                    <tr>
+                      <td style={{ fontWeight: 600, whiteSpace: "nowrap" }}>{o.orderNo}<div className="muted" style={{ fontSize: 11, fontWeight: 400 }}>{o.store}</div></td>
+                      <td>{o.userName}</td>
+                      <td>{o.flags.map((f) => <div key={f} style={{ marginBottom: 2 }}><Badge color={FLAG_COLOR[f]}>{data.flagLabels[f]}</Badge></div>)}</td>
+                      <td style={{ fontWeight: 600 }}>{usd(o.amount)}</td>
+                      <td>{usd(o.profit)}</td>
+                      <td style={{ color: o.ratio && o.ratio > data.policy.capRatio ? "var(--red)" : undefined }}>{o.ratio != null ? "×" + o.ratio : "—"}</td>
+                      <td>{o.profit > 0 ? usd(o.cap) : "—"}</td>
+                      <td>
+                        {o.rows} / {o.qty || "?"}
+                        {o.edits.length > 0 && (
+                          <div><a href="#" style={{ fontSize: 11 }} onClick={(e) => { e.preventDefault(); setOpenEdits(openEdits === o.id ? null : o.id); }}>
+                            {o.edits.length} lần sửa số tiền
+                          </a></div>
+                        )}
+                      </td>
+                      <td>{usd(o.value)}{o.value < o.amount && <div className="muted" style={{ fontSize: 11 }}>nhập {usd(o.amount)}</div>}</td>
+                      <td style={{ whiteSpace: "nowrap" }}>
+                        {vnd(o.commission)}
+                        {o.commission < o.fullCommission && <div className="muted" style={{ fontSize: 11 }}>đủ: {vnd(o.fullCommission)}</div>}
+                      </td>
+                      <td style={{ whiteSpace: "nowrap" }}>
+                        {o.review ? (
+                          <div>
+                            <Badge color={o.review.decision === "approve" ? "green" : "blue"}>
+                              {DECISION_LABEL[o.review.decision]}{o.review.decision === "custom" ? `: ${usd(o.review.value)}` : ""}
+                            </Badge>
+                            <div className="muted" style={{ fontSize: 11 }}>{o.review.by} · {new Date(o.review.at).toLocaleDateString("vi")}{o.review.note ? ` · ${o.review.note}` : ""}</div>
+                            <a href="#" style={{ fontSize: 11 }} onClick={(e) => { e.preventDefault(); review(o.id, "clear"); }}>Bỏ review</a>
+                          </div>
+                        ) : (
+                          <div className="row" style={{ gap: 4 }}>
+                            {o.staleReview && <span title="Số tiền đã bị sửa sau lần duyệt trước → cần duyệt lại"><Badge color="red">Số tiền đã đổi</Badge></span>}
+                            <Button sm disabled={busy || o.amount <= 0} onClick={() => review(o.id, "approve")}>Duyệt</Button>
+                            <Button sm disabled={busy} onClick={() => review(o.id, "cap")}>Trần</Button>
+                            <Button sm disabled={busy} onClick={() => askCustom(o)}>Khác…</Button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                    {openEdits === o.id && (
+                      <tr><td colSpan={11} style={{ background: "var(--bg, #f8fafc)" }}>
+                        <b style={{ fontSize: 12 }}>Lịch sử sửa Số tiền:</b>
+                        {o.edits.map((e, i) => (
+                          <div key={i} style={{ fontSize: 12 }}>
+                            {new Date(e.at).toLocaleString("vi")} — <b>{e.by || "?"}</b>: {e.old || "(trống)"} → {e.new || "(trống)"}
+                          </div>
+                        ))}
+                      </td></tr>
+                    )}
+                  </React.Fragment>
+                ))}
+                {shown.length === 0 && <tr><td colSpan={11} className="muted" style={{ textAlign: "center", padding: 20 }}>Không có đơn nào khớp bộ lọc.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
+            <b>Số tiền vượt ngưỡng</b>: Số tiền &gt; Profit × {data.policy.capRatio}. <b>Thiếu profit</b>: không có Profit để đối chiếu (chưa review → chỉ tính 15.000đ).{" "}
+            <b>Nhiều dòng xử lý</b>: đơn có từ 2 dòng mua có số tiền. <b>Sửa số tiền sau khi chốt</b>: Số tiền bị sửa / thêm dòng mua sau lúc đơn lên Đã Up.{" "}
+            Nếu Số tiền bị sửa sau khi đã duyệt, đơn tự quay về <b>chưa review</b>.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function MoneyCell({ value, onSave, disabled, negative }) {
+  const [v, setV] = useState(value ? String(value) : "");
+  useEffect(() => { setV(value ? String(value) : ""); }, [value]);
+  const commit = () => {
+    const n = Math.max(0, Number(String(v).replace(/[.,\s]/g, "")) || 0);
+    if (n !== (value || 0)) onSave(n);
+  };
+  return (
+    <input className="input" style={{ width: 110, padding: "3px 6px", color: negative && value ? "var(--red)" : undefined }}
+      value={v} placeholder="0" disabled={disabled} inputMode="numeric"
+      onChange={(e) => setV(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+  );
+}
+function TextCell({ value, onSave, disabled }) {
+  const [v, setV] = useState(value || "");
+  useEffect(() => { setV(value || ""); }, [value]);
+  return (
+    <input className="input" style={{ width: 150, padding: "3px 6px" }} value={v} disabled={disabled} placeholder="—"
+      onChange={(e) => setV(e.target.value)} onBlur={() => v !== (value || "") && onSave(v)}
+      onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+  );
+}

@@ -25,6 +25,7 @@ import {
   newId, createSession, destroySession, userFromReq,
   publicUser, requireAuth, requireAdmin, allowedStores,
 } from "./auth.js";
+import { registerSalaryRoutes } from "./salary.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -2788,6 +2789,9 @@ function computeLeaderboard(from, to, monthQ) {
   }).sort((a, b) => b.orders - a.orders);
   return { rows, teamOf, upByTeam, teams };
 }
+
+// ── Tổng kết lương NV xử lý đơn (Admin) — xem server/salary.js ────────────────
+registerSalaryRoutes(app, { db, getSetting, setSetting, requireAdmin });
 
 // ── Tracking (AfterShip) ──────────────────────────────────────────────────────
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -18,6 +18,7 @@ import CardStats from "./pages/CardStats.jsx";
 import Stores from "./pages/Stores.jsx";
 import Payout from "./pages/Payout.jsx";
 import Expenses from "./pages/Expenses.jsx";
+import Salary from "./pages/Salary.jsx";
 import Blacklist from "./pages/Blacklist.jsx";
 import Proxy from "./pages/Proxy.jsx";
 import StaffNotes from "./pages/StaffNotes.jsx";
@@ -46,6 +47,7 @@ const NAV = [
   { group: "FINANCE", items: [
     { id: "payout",  icon: "💰", label: "Payout",       access: (u) => u.role === "Admin" || u.role === "Lister" },
     { id: "expenses", icon: "💸", label: "Thống kê chi phí", access: (u) => u.role === "Admin" },
+    { id: "salary", icon: "💵", label: "Tổng kết lương", access: (u) => u.role === "Admin" },
   ]},
   { group: "THẺ", items: [
     // Lister is restricted to Sheet Tổng only — no card section.
@@ -294,6 +296,7 @@ export default function App() {
         {page === "stores"   && <Stores />}
         {page === "payout"   && <Payout currentUser={user} refreshUser={refreshUser} />}
         {page === "expenses" && <Expenses teams={teams} />}
+        {page === "salary" && user.role === "Admin" && <Salary />}
         {page === "tasks" && <Tasks currentUser={user} />}
         {page === "staff-notes" && <StaffNotes />}
         {page === "blacklist" && <Blacklist />}
