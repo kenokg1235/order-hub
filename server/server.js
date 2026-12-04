@@ -1902,8 +1902,8 @@ app.get("/api/card-stock", requireAuth, (req, res) => {
 app.post("/api/card-stock", requireAuth, (req, res) => {
   if (!isCardManager(req.user)) return res.status(403).json({ error: "Không có quyền" });
   const b = req.body || {};
-  const list = Array.isArray(b.rows) ? b.rows : [{ card: b.card, note: b.note }];
-  const ins = db.prepare("INSERT INTO card_stock (id,card_value,note,recipient,assigned_at,created_by,created_at) VALUES (?,?,?,?,0,?,?)");
+  const list = Array.isArray(b.rows) ? b.rows : [{ card: b.card, note: b.note, stateZip: b.stateZip }];
+  const ins = db.prepare("INSERT INTO card_stock (id,card_value,note,state_zip,recipient,assigned_at,created_by,created_at) VALUES (?,?,?,?,?,0,?,?)");
   let added = 0, now = Date.now();
   const tx = db.transaction((rows) => {
     for (let i = 0; i < rows.length; i++) {
@@ -1911,7 +1911,7 @@ app.post("/api/card-stock", requireAuth, (req, res) => {
       const card = String(r.card || "").trim();
       if (!card) continue;
       if (plaintextCard({ card })) return "PLAINTEXT";
-      ins.run(newId("stk"), card, String(r.note || ""), "", req.user.id, now + (rows.length - i));
+      ins.run(newId("stk"), card, String(r.note || ""), String(r.stateZip || "").trim().replace(/\s+/g, " "), "", req.user.id, now + (rows.length - i));
       added++;
     }
   });

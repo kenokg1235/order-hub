@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api.js";
 import { Button, Badge } from "../ui.jsx";
 import { useFormulaBar } from "../useFormulaBar.jsx";
@@ -66,6 +66,29 @@ export default function CardStock({ currentUser }) {
     } finally { setBusy(false); }
   }
 
+  // Thêm từng thẻ: Số thẻ + Bang/Zip + Ghi chú → Enter thêm ngay, xóa ô thẻ để nhập thẻ kế (giữ Ghi chú).
+  const [addMode, setAddMode] = useState(() => { try { return localStorage.getItem("cs.addMode") || "one"; } catch { return "one"; } });
+  const setMode = (m) => { setAddMode(m); try { localStorage.setItem("cs.addMode", m); } catch {} };
+  const [one, setOneState] = useState({ card: "", stateZip: "", note: "" });
+  const setOne = (k, v) => setOneState((p) => ({ ...p, [k]: v }));
+  const oneCardRef = useRef(null);
+  const onOneKey = (e) => { if (e.key === "Enter") { e.preventDefault(); addOne(); } };
+  async function addOne() {
+    if (busy) return;
+    const raw = one.card.trim();
+    if (!raw) { setErr("Nhập số thẻ"); oneCardRef.current?.focus(); return; }
+    setBusy(true); setErr("");
+    try {
+      await api.post("/api/card-stock", { rows: [{ card: await prepareCardForSave(raw), stateZip: one.stateZip.trim(), note: one.note.trim() }] });
+      setOneState((p) => ({ ...p, card: "", stateZip: "" }));
+      setErr("✓ Đã thêm 1 thẻ vào kho."); setTimeout(() => setErr(""), 2000);
+      load();
+    } catch (e) {
+      if (e.code === "NO_LAN_KEY") setErr("Cần khóa thẻ (ở văn phòng hoặc đã nhập khóa) để nhập số thật — hoặc dán MÃ đã mã hóa.");
+      else setErr(e.message);
+    } finally { setBusy(false); setTimeout(() => oneCardRef.current?.focus(), 0); }
+  }
+
   async function saveStock(id, body) {
     try { const { card } = await api.put(`/api/card-stock/${id}`, body); setStock((p) => p.map((s) => s.id === id ? card : s)); }
     catch (e) {
@@ -116,6 +139,23 @@ export default function CardStock({ currentUser }) {
       </div>
 
       <div className="card" style={{ marginBottom: 16 }}>
+        <div className="row" style={{ gap: 6, marginBottom: 10 }}>
+          <Button sm variant={addMode === "one" ? "primary" : ""} onClick={() => setMode("one")}>➕ Thêm từng thẻ</Button>
+          <Button sm variant={addMode === "bulk" ? "primary" : ""} onClick={() => setMode("bulk")}>📋 Thêm nhiều thẻ</Button>
+        </div>
+        {addMode === "one" ? (<>
+          <label className="label">Thêm 1 thẻ — điền rồi nhấn <b>Enter</b> (hoặc ＋ Thêm) để thêm tiếp thẻ kế (nhập số thật khi có khóa, hoặc dán MÃ đã mã hóa)</label>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <input ref={oneCardRef} className="input" style={{ width: 230, fontFamily: "monospace" }} value={one.card} placeholder="Số thẻ / MÃ *"
+              onChange={(e) => setOne("card", e.target.value)} onKeyDown={onOneKey} />
+            <input className="input" style={{ width: 150 }} value={one.stateZip} placeholder="Bang + Zip (vd CA 90001)"
+              onChange={(e) => setOne("stateZip", e.target.value)} onKeyDown={onOneKey} />
+            <input className="input" style={{ width: 240 }} value={one.note} placeholder="Ghi chú (bank / số dư…)"
+              onChange={(e) => setOne("note", e.target.value)} onKeyDown={onOneKey} />
+            <Button variant="primary" disabled={busy} onClick={addOne}>{busy ? "Đang thêm…" : "＋ Thêm"}</Button>
+          </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>Thêm xong ô Số thẻ và Bang + Zip tự xóa, Ghi chú được giữ lại cho thẻ kế.</div>
+        </>) : (<>
         <label className="label">Thêm thẻ vào kho — mỗi dòng 1 thẻ (nhập số thật khi có khóa, hoặc dán MÃ đã mã hóa)</label>
         <textarea className="input" rows={3} value={addText} placeholder={"5402...\n4094...\n…"} style={{ resize: "vertical", marginBottom: 8, fontFamily: "monospace" }}
           onChange={(e) => setAddText(e.target.value)} />
@@ -124,6 +164,7 @@ export default function CardStock({ currentUser }) {
             onChange={(e) => setAddNote(e.target.value)} />
           <Button variant="primary" disabled={busy} onClick={doAdd}>{busy ? "Đang thêm…" : "＋ Thêm vào kho"}</Button>
         </div>
+        </>)}
       </div>
 
       {err && <div style={{ color: err.startsWith("✓") ? "var(--green)" : "var(--red)", marginBottom: 10 }}>{err}</div>}
