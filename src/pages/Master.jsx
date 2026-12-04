@@ -684,7 +684,12 @@ export default function Master({ currentUser, teams, refreshUser }) {
                       {...cellProps("Cảnh báo gấp", (v) => { if (v !== o.urgentNote) patch(o.id, { urgentNote: v }); })} />
                   )}
                 </td>
-                <td style={{ fontSize: 12, maxWidth: 170, whiteSpace: "normal" }}>{o.staffNote || <span className="muted">—</span>}</td>
+                {/* Note NV: khung cố định 170px × tối đa 3 dòng — chữ/link dài tự xuống dòng và cắt "…", rê chuột xem đủ */}
+                <td style={{ fontSize: 12, width: 170, minWidth: 170, maxWidth: 170, whiteSpace: "normal" }}>
+                  {o.staffNote
+                    ? <div title={o.staffNote} style={{ display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 3, overflow: "hidden", overflowWrap: "anywhere", wordBreak: "break-word", lineHeight: 1.4, maxHeight: "4.2em" }}>{o.staffNote}</div>
+                    : <span className="muted">—</span>}
+                </td>
                 <td>
                   <select className="input" style={{ padding: "4px 6px", minWidth: 110, background: roBg }} value={o.masterStatus} disabled={ro}
                     onChange={(e) => patch(o.id, { masterStatus: e.target.value })}>

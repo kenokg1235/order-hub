@@ -14,7 +14,7 @@ export default function CardStock({ currentUser }) {
   const [err, setErr] = useState("");
   const [copiedId, setCopiedId] = useState("");
   const [statusF, setStatusF] = useState("all");       // all | free (chưa giao) | assigned (đã giao)
-  const [cf, setCf] = useState({ card: "", recipient: "", note: "" });
+  const [cf, setCf] = useState({ card: "", recipient: "", note: "", stateZip: "" });
   const setF = (k, v) => setCf((p) => ({ ...p, [k]: v }));
 
   const { cellProps, Bar, close } = useFormulaBar();
@@ -94,6 +94,7 @@ export default function CardStock({ currentUser }) {
     if (cf.card && !T(cardText(s.card)).includes(T(cf.card))) return false;
     if (cf.recipient && !T(s.recipient).includes(T(cf.recipient))) return false;
     if (cf.note && !T(s.note).includes(T(cf.note))) return false;
+    if (cf.stateZip && !T(s.stateZip).includes(T(cf.stateZip))) return false;
     return true;
   }), [stock, cf, statusF, rev]);
 
@@ -101,7 +102,7 @@ export default function CardStock({ currentUser }) {
   const fmtDate = (ms) => ms ? new Date(ms).toLocaleString("vi", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
 
   return (
-    <div style={{ maxWidth: 1100 }}>
+    <div style={{ maxWidth: 1250 }}>
       <Bar />
       <div className="row" style={{ marginBottom: 10, flexWrap: "wrap", gap: 8, alignItems: "center" }}>
         <h2 style={{ margin: 0 }}>🗄️ Kho thẻ</h2>
@@ -132,7 +133,7 @@ export default function CardStock({ currentUser }) {
         <Button sm variant={statusF === "all" ? "primary" : ""} onClick={() => setStatusF("all")}>Tất cả ({stock.length})</Button>
         <Button sm variant={statusF === "free" ? "primary" : ""} onClick={() => setStatusF("free")}>🟢 Chưa giao ({stock.length - assigned})</Button>
         <Button sm variant={statusF === "assigned" ? "primary" : ""} onClick={() => setStatusF("assigned")}>✅ Đã giao ({assigned})</Button>
-        {(cf.card || cf.recipient || cf.note) && <Button sm onClick={() => setCf({ card: "", recipient: "", note: "" })}>✕ Xóa lọc</Button>}
+        {(cf.card || cf.recipient || cf.note || cf.stateZip) && <Button sm onClick={() => setCf({ card: "", recipient: "", note: "", stateZip: "" })}>✕ Xóa lọc</Button>}
       </div>
 
       {stock.length === 0 && <div className="muted">Kho trống. Thêm thẻ ở trên.</div>}
@@ -143,6 +144,7 @@ export default function CardStock({ currentUser }) {
               <tr>
                 <th style={{ textAlign: "left", width: 230 }}>Thẻ</th>
                 <th style={{ textAlign: "left", width: 200 }}>Ghi chú</th>
+                <th style={{ textAlign: "left", width: 150 }}>Bang + Zip code</th>
                 <th style={{ textAlign: "left", width: 190 }}>Người nhận</th>
                 <th style={{ textAlign: "left", width: 120 }}>Ngày giao</th>
                 <th style={{ width: 50 }}></th>
@@ -150,6 +152,7 @@ export default function CardStock({ currentUser }) {
               <tr>
                 <th><input className="input" style={{ padding: "3px 5px", width: "100%", fontSize: 12 }} value={cf.card} placeholder="lọc số thẻ" onChange={(e) => setF("card", e.target.value)} /></th>
                 <th><input className="input" style={{ padding: "3px 5px", width: "100%", fontSize: 12 }} value={cf.note} placeholder="lọc" onChange={(e) => setF("note", e.target.value)} /></th>
+                <th><input className="input" style={{ padding: "3px 5px", width: "100%", fontSize: 12 }} value={cf.stateZip} placeholder="lọc" onChange={(e) => setF("stateZip", e.target.value)} /></th>
                 <th><input className="input" style={{ padding: "3px 5px", width: "100%", fontSize: 12 }} value={cf.recipient} placeholder="lọc tên" onChange={(e) => setF("recipient", e.target.value)} /></th>
                 <th></th><th></th>
               </tr>
@@ -172,6 +175,11 @@ export default function CardStock({ currentUser }) {
                     <input key={"sn" + s.id + "|" + (s.note || "")} className="input" style={{ padding: "5px 8px", width: "95%" }}
                       defaultValue={s.note} placeholder="bank / số dư…"
                       onBlur={(e) => { if (e.target.value !== (s.note || "")) saveStock(s.id, { note: e.target.value }); }} />
+                  </td>
+                  <td style={{ padding: "6px 4px" }}>
+                    <input key={"sz" + s.id + "|" + (s.stateZip || "")} className="input" style={{ padding: "5px 8px", width: "95%" }}
+                      defaultValue={s.stateZip} placeholder="vd CA 90001"
+                      onBlur={(e) => { if (e.target.value.trim().replace(/\s+/g, " ") !== (s.stateZip || "")) saveStock(s.id, { stateZip: e.target.value }); }} />
                   </td>
                   <td style={{ padding: "6px 4px" }}>
                     <input key={"sr" + s.id + "|" + (s.recipient || "")} className="input"

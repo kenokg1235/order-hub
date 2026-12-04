@@ -1890,7 +1890,7 @@ app.get("/api/sites", requireAuth, (req, res) => {
 // ── Kho thẻ (card_stock): thẻ Admin/người mua nhập sẵn, mã hóa; ghim tên người nhận khi giao ──
 const isCardManager = (u) => u.role === "Admin" || u.canCardStock;   // Admin hoặc người được Admin cấp quyền Kho thẻ
 const cardStockOut = (r) => ({ id: r.id, card: r.card_value, note: r.note || "", recipient: r.recipient || "",
-  assignedAt: r.assigned_at || 0, createdAt: r.created_at });
+  stateZip: r.state_zip || "", assignedAt: r.assigned_at || 0, createdAt: r.created_at });
 
 app.get("/api/card-stock", requireAuth, (req, res) => {
   if (!isCardManager(req.user)) return res.status(403).json({ error: "Không có quyền" });
@@ -1930,6 +1930,7 @@ app.put("/api/card-stock/:id", requireAuth, (req, res) => {
   const sets = [], vals = [];
   if ("card" in b) { sets.push("card_value=?"); vals.push(String(b.card || "").trim()); }
   if ("note" in b) { sets.push("note=?"); vals.push(String(b.note || "")); }
+  if ("stateZip" in b) { sets.push("state_zip=?"); vals.push(String(b.stateZip || "").trim().replace(/\s+/g, " ")); }
   if ("recipient" in b) {
     const name = String(b.recipient || "").trim();
     sets.push("recipient=?"); vals.push(name);

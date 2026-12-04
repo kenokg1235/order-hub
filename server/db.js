@@ -138,6 +138,7 @@ ensureColumn("orders", "listed_by", "TEXT DEFAULT ''");
 ensureColumn("orders", "master_note", "TEXT DEFAULT ''");   // Admin/Lister note on Sheet Tổng
 ensureColumn("users", "telegram_chat_id", "TEXT DEFAULT ''");
 ensureColumn("users", "can_card_stock", "INTEGER DEFAULT 0");   // quyền xem/quản lý Kho thẻ
+ensureColumn("card_stock", "state_zip", "TEXT DEFAULT ''");  // Kho thẻ: Bang + Zip code (nhập tay, vd "CA 90001")
 ensureColumn("users", "own_orders_only", "INTEGER DEFAULT 0");  // CŨ — đã chuyển sang order_scope
 ensureColumn("users", "order_scope", "TEXT NOT NULL DEFAULT 'all'");  // Lister xem đơn: all (mọi store) | store (store được giao) | own (đơn mình list)
 db.prepare("UPDATE users SET order_scope='own', own_orders_only=0 WHERE own_orders_only=1").run();
