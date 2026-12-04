@@ -135,6 +135,11 @@ export default function Payout({ currentUser, refreshUser }) {
       return { ...p, store };
     });
   }
+  // Lọc đúng 1 store ở trên → ô nhập nhanh tự chuyển theo store đó (không cần chọn lại).
+  useEffect(() => {
+    if (storeSel.length === 1 && storeSel[0] && storeSel[0] !== qa.store) chooseQaStore(storeSel[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storeSel, payouts.length]);
   async function quickAdd() {
     if (!qa.store) { setErr("Chọn store trước"); return; }
     if (!qa.amount) { setErr("Nhập số tiền"); return; }
