@@ -167,6 +167,8 @@ export default function CardStock({ currentUser }) {
         </>)}
       </div>
 
+      <StateStats stockRev={stock.length + "|" + stock.filter((s) => s.stateZip).length + "|" + assigned} />
+
       {err && <div style={{ color: err.startsWith("✓") ? "var(--green)" : "var(--red)", marginBottom: 10 }}>{err}</div>}
 
       <div className="row" style={{ gap: 6, marginBottom: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -239,6 +241,91 @@ export default function CardStock({ currentUser }) {
           {filtered.length === 0 && <div className="muted" style={{ marginTop: 10 }}>Không có thẻ khớp bộ lọc.</div>}
         </div>
       )}
+    </div>
+  );
+}
+
+// 📍 Đơn chưa xử lý theo Bang → bấm 1 bang để xem Zip code. Kèm số thẻ kho còn trống cùng vùng.
+function StateStats({ stockRev }) {
+  const [open, setOpen] = useState(() => { try { return localStorage.getItem("cs.statsOpen") !== "0"; } catch { return true; } });
+  const toggleOpen = () => setOpen((v) => { try { localStorage.setItem("cs.statsOpen", v ? "0" : "1"); } catch {} return !v; });
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState("");
+  const [expanded, setExpanded] = useState({});
+  const [q, setQ] = useState("");
+  async function load() {
+    try { setData(await api.get("/api/card-stock/state-stats")); setErr(""); }
+    catch (e) { setErr(e.message); }
+  }
+  useEffect(() => { if (open) load(); }, [open, stockRev]);
+  useEffect(() => {
+    if (!open) return;
+    const t = setInterval(() => { if (!document.hidden) load(); }, 60000);
+    return () => clearInterval(t);
+  }, [open]);
+
+  const states = (data?.states || []).filter((s) => !q.trim() || s.state.includes(q.trim().toUpperCase()) || s.zips.some((z) => z.zip.startsWith(q.trim())));
+  const allOpen = states.length > 0 && states.every((s) => expanded[s.state]);
+  const freeBadge = (n) => n > 0
+    ? <span className="badge green" title="Thẻ trong kho còn trống (chưa ghim người nhận) cùng vùng">{n} thẻ</span>
+    : <span className="muted">—</span>;
+
+  return (
+    <div className="card" style={{ padding: 0, overflow: "hidden", marginBottom: 16 }}>
+      <div style={{ padding: "12px 16px", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", borderBottom: open ? "1px solid var(--border)" : "none" }}>
+        <b style={{ cursor: "pointer" }} onClick={toggleOpen}>{open ? "▾" : "▸"} 📍 Đơn chưa xử lý theo bang</b>
+        {data && <Badge color="amber">{data.total} đơn</Badge>}
+        {data && <Badge color="blue">{data.states.length} bang</Badge>}
+        {data && data.unknown > 0 && <Badge title="Address không đọc được Bang/Zip (vd đơn ngoài Mỹ)">{data.unknown} không rõ bang</Badge>}
+        <div style={{ flex: 1 }} />
+        {open && <>
+          <input className="input" style={{ width: 150, padding: "4px 8px" }} value={q} placeholder="Tìm bang / zip…" onChange={(e) => setQ(e.target.value)} />
+          <Button sm onClick={() => setExpanded(allOpen ? {} : Object.fromEntries(states.map((s) => [s.state, true])))}>{allOpen ? "Thu gọn hết" : "Mở hết"}</Button>
+          <Button sm onClick={load} title="Tải lại">⟳</Button>
+        </>}
+      </div>
+      {open && (<>
+        <div className="muted" style={{ fontSize: 12, padding: "8px 16px 0" }}>
+          Đơn <b>chưa xử lý</b> = chưa Đã Up / Đã Cancel và chưa có <b>Trạng thái xử lý</b>. Bang/Zip lấy từ Address của đơn. Bấm vào một bang để xem Zip code.
+          Cột <b>Thẻ kho trống</b> đếm thẻ chưa giao có Bang + Zip trùng.
+        </div>
+        {err && <div style={{ color: "var(--red)", padding: "8px 16px" }}>{err}</div>}
+        {!data && !err && <div className="muted" style={{ padding: 16 }}>Đang tải…</div>}
+        {data && (
+          <div style={{ maxHeight: 420, overflowY: "auto", padding: "8px 0" }}>
+            <table className="tbl" style={{ width: "100%" }}>
+              <thead><tr>
+                <th style={{ textAlign: "left" }}>Bang</th>
+                <th style={{ textAlign: "right", width: 110 }}>Số đơn</th>
+                <th style={{ textAlign: "right", width: 110 }}>Số zip</th>
+                <th style={{ textAlign: "right", width: 130 }}>Thẻ kho trống</th>
+              </tr></thead>
+              <tbody>
+                {states.map((s) => (
+                  <React.Fragment key={s.state}>
+                    <tr style={{ cursor: "pointer", background: expanded[s.state] ? "var(--blue-bg, #eef4ff)" : undefined }}
+                      onClick={() => setExpanded((p) => ({ ...p, [s.state]: !p[s.state] }))}>
+                      <td style={{ fontWeight: 700 }}>{expanded[s.state] ? "▾" : "▸"} {s.state}</td>
+                      <td style={{ textAlign: "right", fontWeight: 700 }}>{s.count}</td>
+                      <td style={{ textAlign: "right" }} className="muted">{s.zips.length}</td>
+                      <td style={{ textAlign: "right" }}>{freeBadge(s.freeCards)}</td>
+                    </tr>
+                    {expanded[s.state] && s.zips.map((z) => (
+                      <tr key={s.state + z.zip} style={{ fontSize: 13 }}>
+                        <td style={{ paddingLeft: 36, fontFamily: "monospace" }}>{s.state} {z.zip}</td>
+                        <td style={{ textAlign: "right" }}>{z.count}</td>
+                        <td></td>
+                        <td style={{ textAlign: "right" }}>{freeBadge(z.freeCards)}</td>
+                      </tr>
+                    ))}
+                  </React.Fragment>
+                ))}
+                {states.length === 0 && <tr><td colSpan={4} className="muted" style={{ textAlign: "center", padding: 16 }}>{data.total === 0 ? "Không có đơn nào chưa xử lý 🎉" : "Không có bang/zip khớp"}</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </>)}
     </div>
   );
 }

@@ -1942,6 +1942,41 @@ app.put("/api/card-stock/:id", requireAuth, (req, res) => {
   res.json({ card: cardStockOut(db.prepare("SELECT * FROM card_stock WHERE id=?").get(r.id)) });
 });
 
+// Thống kê đơn CHƯA XỬ LÝ theo Bang → Zip (để chuẩn bị thẻ đúng vùng).
+// Chưa xử lý = chưa Đã Up/Đã Cancel và chưa dòng mua nào có Trạng thái xử lý.
+// Bang/Zip lấy từ dòng "City, ST 12345(-6789)" trong Address. Kèm số thẻ kho còn trống cùng bang/zip.
+const parseStateZip = (addr) => {
+  const m = String(addr || "").match(/,\s*([A-Za-z]{2})\s+(\d{5})(?:-\d{4})?\s*(?:\r?\n|$)/);
+  return m ? { state: m[1].toUpperCase(), zip: m[2] } : null;
+};
+app.get("/api/card-stock/state-stats", requireAuth, (req, res) => {
+  if (!isCardManager(req.user)) return res.status(403).json({ error: "Không có quyền" });
+  const orders = db.prepare(`SELECT o.id, o.address FROM orders o
+    WHERE COALESCE(o.master_status,'') NOT IN ('Đã Up','Đã Cancel')
+      AND NOT EXISTS (SELECT 1 FROM purchases p WHERE p.order_id=o.id AND COALESCE(p.process_status,'')!='')`).all();
+  // Thẻ kho còn trống (chưa ghim người nhận), Bang + Zip nhập tay dạng "CA 90001".
+  const freeState = {}, freeZip = {};
+  for (const c of db.prepare("SELECT state_zip FROM card_stock WHERE COALESCE(recipient,'')='' AND COALESCE(state_zip,'')!=''").all()) {
+    const st = (c.state_zip.match(/^[A-Za-z]{2}/) || [""])[0].toUpperCase();
+    const zp = (c.state_zip.match(/\d{5}/) || [""])[0];
+    if (st) freeState[st] = (freeState[st] || 0) + 1;
+    if (st && zp) freeZip[st + "|" + zp] = (freeZip[st + "|" + zp] || 0) + 1;
+  }
+  const states = {}; let unknown = 0;
+  for (const o of orders) {
+    const p = parseStateZip(o.address);
+    if (!p) { unknown++; continue; }
+    const s = states[p.state] || (states[p.state] = { state: p.state, count: 0, zips: {} });
+    s.count++; s.zips[p.zip] = (s.zips[p.zip] || 0) + 1;
+  }
+  const list = Object.values(states).map((s) => ({
+    state: s.state, count: s.count, freeCards: freeState[s.state] || 0,
+    zips: Object.entries(s.zips).map(([zip, count]) => ({ zip, count, freeCards: freeZip[s.state + "|" + zip] || 0 }))
+      .sort((a, b) => b.count - a.count || a.zip.localeCompare(b.zip)),
+  })).sort((a, b) => b.count - a.count || a.state.localeCompare(b.state));
+  res.json({ total: orders.length, unknown, states: list });
+});
+
 app.delete("/api/card-stock/:id", requireAuth, (req, res) => {
   if (!isCardManager(req.user)) return res.status(403).json({ error: "Không có quyền" });
   db.prepare("DELETE FROM card_stock WHERE id=?").run(req.params.id);
