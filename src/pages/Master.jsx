@@ -636,6 +636,8 @@ export default function Master({ currentUser, teams, refreshUser }) {
                           background: "#fff", borderRadius: 8, border: "1px solid var(--border)", display: "block", cursor: "zoom-in" }}
                           {...previewProps(o.image)} />
                       </a>
+                      {o.imageFallback && <div title="eBay chưa cho ảnh riêng của màu này nên đang tạm dùng ảnh mặc định của listing — app tự thử lại mỗi giờ, hoặc bấm 🖼️ để thử ngay"
+                        style={{ fontSize: 10, color: "#b45309", background: "#fff7e6", border: "1px solid #f5c26b", borderRadius: 6, padding: "0 4px", marginTop: 2, width: 88, textAlign: "center", boxSizing: "border-box" }}>⚠ ảnh mặc định</div>}
                       {!ro && <div className="row" style={{ gap: 3, marginTop: 3 }}>
                         <button className="btn sm" style={{ padding: "1px 6px", fontSize: 11 }} title="Lấy lại ảnh đúng biến thể (sửa ảnh sai) — áp cho cả đơn cùng sản phẩm+màu" onClick={() => fetchOneImage(o.id, true)}>🖼️</button>
                         <button className="btn sm" style={{ padding: "1px 6px", fontSize: 11 }} title="Dán link ảnh khác" onClick={() => setImageManual(o)}>✎</button>

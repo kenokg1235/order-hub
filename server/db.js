@@ -156,6 +156,7 @@ ensureColumn("orders", "staff_note", "TEXT DEFAULT ''");     // note của NV x�
 ensureColumn("orders", "finalized_at", "INTEGER DEFAULT 0"); // thời điểm đơn lên "Đã Up"/"Đã Cancel" (cho Leaderboard theo kỳ)
 ensureColumn("orders", "staff_note_at", "INTEGER DEFAULT 0");   // lúc NV ghi note (để cảnh báo tăng dần theo thời gian)
 ensureColumn("orders", "staff_note_done", "INTEGER DEFAULT 0"); // Lister đã xử lý note này chưa
+ensureColumn("orders", "image_fallback", "INTEGER DEFAULT 0");  // 1 = đơn CÓ màu nhưng chỉ lấy được ảnh MẶC ĐỊNH → không dùng lại/lan cho đơn khác, tự thử lại sau
 // Backfill mốc cho các note đã có (xấp xỉ bằng updated_at).
 db.exec("UPDATE orders SET staff_note_at = updated_at WHERE staff_note_at = 0 AND staff_note != '' AND updated_at > 0");
 // Backfill: đơn đã Đã Up/Đã Cancel nhưng chưa có mốc → dùng updated_at (xấp xỉ thời điểm chốt).

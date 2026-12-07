@@ -336,7 +336,7 @@ function nextMonth(ym) {
 function orderOut(o) {
   return {
     id: o.id, orderNo: o.order_no || o.id, team: o.team, store: o.store, address: o.address, custPhone: o.cust_phone,
-    qty: o.qty, product: o.product, image: o.image, link: o.link, size: o.size, color: o.color,
+    qty: o.qty, product: o.product, image: o.image, imageFallback: !!o.image_fallback, link: o.link, size: o.size, color: o.color,
     profit: o.profit, deadline: o.deadline, masterStatus: o.master_status,
     masterNote: o.master_note, cancelReason: o.cancel_reason,
     urgent: !!o.urgent, urgentNote: o.urgent_note || "", staffNote: o.staff_note || "",
@@ -449,7 +449,7 @@ const imgKey = (size) => colorFromSize(size).toLowerCase();
 // Cùng sản phẩm VÀ cùng màu đã có ảnh → dùng lại, khỏi scrape.
 function imageOfSameItem(itemNumber, colorK, excludeId) {
   if (!itemNumber) return "";
-  for (const o of db.prepare("SELECT id, image, raw, link, size FROM orders WHERE image!=''").all()) {
+  for (const o of db.prepare("SELECT id, image, raw, link, size FROM orders WHERE image!='' AND COALESCE(image_fallback,0)=0").all()) {
     if (o.id === excludeId) continue;
     if (itemNoOf(o) === itemNumber && imgKey(o.size) === colorK) return o.image;
   }
@@ -461,16 +461,36 @@ function imageOfSameItem(itemNumber, colorK, excludeId) {
 function propagateImage(itemNumber, colorK, url, excludeId, overwrite = false) {
   if (!itemNumber || !url) return 0;
   let n = 0;
-  const upd = db.prepare("UPDATE orders SET image=?, updated_at=? WHERE id=?");
+  const upd = db.prepare("UPDATE orders SET image=?, image_fallback=0, updated_at=? WHERE id=?");
+  // Mặc định điền đơn THIẾU ảnh + đơn đang dùng TẠM ảnh mặc định (image_fallback=1).
   const rows = overwrite
     ? db.prepare("SELECT id, raw, link, size FROM orders").all()
-    : db.prepare("SELECT id, raw, link, size FROM orders WHERE image=''").all();
+    : db.prepare("SELECT id, raw, link, size FROM orders WHERE image='' OR image_fallback=1").all();
   for (const o of rows) {
     if (o.id === excludeId) continue;
     if (itemNoOf(o) === itemNumber && imgKey(o.size) === colorK) { upd.run(url, Date.now(), o.id); n++; }
   }
   return n;
 }
+
+// Dò 1 LẦN dữ liệu cũ: cùng sản phẩm mà CÙNG 1 ảnh xuất hiện ở ≥2 màu khác nhau → đó là ảnh MẶC ĐỊNH
+// của listing (bị lan trước khi có cờ image_fallback) → đánh dấu để không dùng lại + tự thử lại ảnh đúng màu.
+(function markLegacyFallbackImages() {
+  if (getSetting("migr_imgFallback_v1", false)) return;
+  const groups = new Map();   // item|image → { colors:Set, ids:[] }
+  for (const o of db.prepare("SELECT id, image, raw, link, size FROM orders WHERE image!='' AND COALESCE(image_fallback,0)=0").all()) {
+    const it = itemNoOf(o), ck = imgKey(o.size);
+    if (!it || !ck) continue;
+    const k = it + "|" + o.image.replace(/s-l\d+\./i, "s-l.");   // cùng ảnh khác cỡ (s-l500 / s-l1600) coi là một
+    const g = groups.get(k) || { colors: new Set(), ids: [] };
+    g.colors.add(ck); g.ids.push(o.id); groups.set(k, g);
+  }
+  const upd = db.prepare("UPDATE orders SET image_fallback=1, updated_at=? WHERE id=?");
+  let n = 0; const now = Date.now();
+  db.transaction(() => { for (const g of groups.values()) if (g.colors.size >= 2) for (const id of g.ids) { upd.run(now, id); n++; } })();
+  setSetting("migr_imgFallback_v1", true);
+  if (n) console.log(`🖼️ Đánh dấu ${n} đơn đang dùng ảnh mặc định (sẽ tự thử lại ảnh đúng màu).`);
+})();
 
 // Hàng đợi lấy ảnh — chạy SONG SONG vài luồng (nhanh hơn nhiều so với tuần tự),
 // vẫn giữ delay nhẹ mỗi luồng để tránh bị eBay chặn.
@@ -486,7 +506,11 @@ function enqueueImage(orderId, itemNumber, size) {
   const colorK = imgKey(size);
   // Cùng sản phẩm & CÙNG màu đã có ảnh → gán ngay, không cần gọi eBay.
   const reuse = imageOfSameItem(itemNumber, colorK, orderId);
-  if (reuse) { db.prepare("UPDATE orders SET image=?, updated_at=? WHERE id=?").run(reuse, Date.now(), orderId); imgStats.ok++; return; }
+  if (reuse) {
+    db.prepare("UPDATE orders SET image=?, image_fallback=0, updated_at=? WHERE id=?").run(reuse, Date.now(), orderId);
+    propagateImage(itemNumber, colorK, reuse, orderId);   // thay luôn cho đơn cùng sản phẩm+màu đang thiếu / dùng tạm ảnh mặc định
+    imgStats.ok++; return;
+  }
   if (Date.now() < imgBlockedUntil) return;
   imgQueue.push({ orderId, itemNumber, colorK, color: colorFromSize(size) });
   while (imgWorkers < IMG_CONCURRENCY && imgQueue.length > imgWorkers) runImgWorker();
@@ -497,10 +521,15 @@ async function runImgWorker() {
     while (imgQueue.length) {
       if (Date.now() < imgBlockedUntil) { imgQueue.length = 0; break; }
       const { orderId, itemNumber, colorK, color } = imgQueue.shift();
-      const { url, blocked } = await fetchEbayImage(itemNumber, { color });
+      const { url, blocked, variant } = await fetchEbayImage(itemNumber, { color });
       if (url) {
-        db.prepare("UPDATE orders SET image=?, updated_at=? WHERE id=?").run(url, Date.now(), orderId);
-        propagateImage(itemNumber, colorK, url, orderId);   // đơn cùng sản phẩm & cùng màu cũng có ảnh
+        const fallback = !!color && !variant;   // có màu nhưng chỉ ra ảnh mặc định → chỉ gắn TẠM cho đơn này
+        const cur = db.prepare("SELECT image, image_fallback FROM orders WHERE id=?").get(orderId);
+        // Đừng đè ảnh đúng màu (vd vừa dán tay) bằng ảnh mặc định khi thử lại.
+        if (cur && !(fallback && cur.image && !cur.image_fallback)) {
+          db.prepare("UPDATE orders SET image=?, image_fallback=?, updated_at=? WHERE id=?").run(url, fallback ? 1 : 0, Date.now(), orderId);
+        }
+        if (!fallback) propagateImage(itemNumber, colorK, url, orderId);   // đơn cùng sản phẩm & cùng màu cũng có ảnh
         imgStats.ok++; imgConsecBlocked = 0;
       } else {
         imgStats.fail++;
@@ -516,6 +545,23 @@ async function runImgWorker() {
     }
   } finally { imgWorkers--; }
 }
+// Tự THỬ LẠI ảnh đúng màu cho đơn đang dùng tạm ảnh mặc định (eBay lúc trước thiếu dữ liệu biến thể).
+// Mỗi giờ, tối đa 15 cặp sản phẩm+màu (đơn chưa Up/Cancel); có đơn cùng sản phẩm+màu đã có ảnh đúng thì dùng lại ngay.
+function retryFallbackImagesTick() {
+  if (Date.now() < imgBlockedUntil || imgQueue.length) return;
+  const seen = new Set(); let n = 0;
+  for (const o of db.prepare(`SELECT id, raw, link, size FROM orders WHERE image_fallback=1
+      AND COALESCE(master_status,'') NOT IN ('Đã Up','Đã Cancel') ORDER BY created_at DESC`).all()) {
+    const it = itemNoOf(o), k = it + "|" + imgKey(o.size);
+    if (!it || seen.has(k)) continue;
+    seen.add(k); enqueueImage(o.id, it, o.size);
+    if (++n >= 15) break;
+  }
+}
+const runRetryFallback = () => { try { retryFallbackImagesTick(); } catch (e) { console.error("retryFallbackImages", e); } };
+setTimeout(runRetryFallback, 2 * 60 * 1000);          // lần đầu 2 phút sau khi khởi động
+setInterval(runRetryFallback, 60 * 60 * 1000);        // sau đó mỗi giờ
+
 // Tiến độ lấy ảnh (UI hiển thị còn bao nhiêu / bao nhiêu đơn hỏng / eBay có đang chặn không).
 app.get("/api/image-queue", requireAuth, (req, res) => {
   res.json({ pending: imgQueue.length, running: imgWorkers, ok: imgStats.ok, fail: imgStats.fail,
@@ -626,6 +672,7 @@ app.post("/api/orders/update-import", requireAdmin, (req, res) => {
         if ("master_status" in set && set.master_status !== o.master_status && ["Đã Up", "Đã Cancel"].includes(String(set.master_status))) {
           sets.push("finalized_at=?"); vals.push(Date.now());
         }
+        if (fields.includes("image")) sets.push("image_fallback=0");
         sets.push("updated_at=?"); vals.push(Date.now());
         db.prepare(`UPDATE orders SET ${sets.join(",")} WHERE id=?`).run(...vals, o.id);
         touched.add(o.id);
@@ -697,17 +744,21 @@ app.post("/api/orders/:id/fetch-image", requireAuth, async (req, res) => {
   if (!force) {
     const reuse = imageOfSameItem(itNo, colorK, o.id);
     if (reuse) {
-      db.prepare("UPDATE orders SET image=?, updated_at=? WHERE id=?").run(reuse, Date.now(), o.id);
+      db.prepare("UPDATE orders SET image=?, image_fallback=0, updated_at=? WHERE id=?").run(reuse, Date.now(), o.id);
+      propagateImage(itNo, colorK, reuse, o.id);   // thay luôn cho đơn cùng sản phẩm+màu đang thiếu / dùng tạm ảnh mặc định
       return res.json({ order: orderOut(db.prepare("SELECT * FROM orders WHERE id=?").get(o.id)), blocked: false, error: "" });
     }
   }
-  const { url, blocked } = await fetchEbayImage(itNo, { color: colorFromSize(o.size) });
+  const color = colorFromSize(o.size);
+  const { url, blocked, variant } = await fetchEbayImage(itNo, { color });
+  const fallback = !!url && !!color && !variant;   // có màu nhưng chỉ ra ảnh mặc định
   if (url) {
-    db.prepare("UPDATE orders SET image=?, updated_at=? WHERE id=?").run(url, Date.now(), o.id);
-    propagateImage(itNo, colorK, url, o.id, force);   // ép lấy lại → ghi đè cả đơn cùng sản phẩm+màu
+    db.prepare("UPDATE orders SET image=?, image_fallback=?, updated_at=? WHERE id=?").run(url, fallback ? 1 : 0, Date.now(), o.id);
+    // Chỉ lan ảnh ĐÚNG MÀU sang đơn cùng sản phẩm+màu; ảnh mặc định chỉ gắn cho đơn này.
+    if (!fallback) propagateImage(itNo, colorK, url, o.id, force);   // ép lấy lại → ghi đè cả đơn cùng sản phẩm+màu
   }
   res.json({ order: orderOut(db.prepare("SELECT * FROM orders WHERE id=?").get(o.id)),
-    blocked: !!blocked, error: url ? "" : (blocked ? "eBay đang chặn lấy ảnh — thử lại sau" : "Không tìm thấy ảnh cho đơn này") });
+    blocked: !!blocked, fallback, error: url ? "" : (blocked ? "eBay đang chặn lấy ảnh — thử lại sau" : "Không tìm thấy ảnh cho đơn này") });
 });
 
 // Queue image fetch for all visible orders missing an image.
@@ -804,6 +855,7 @@ app.put("/api/orders/:id", requireAuth, (req, res) => {
   if ("masterStatus" in b && b.masterStatus !== o.master_status && ["Đã Up", "Đã Cancel"].includes(b.masterStatus)) {
     sets.push("finalized_at=?"); vals.push(Date.now());
   }
+  if ("image" in b) sets.push("image_fallback=0");   // ảnh dán tay / xóa ảnh → không còn là ảnh mặc định tạm
   if (sets.length) {
     sets.push("updated_at=?"); vals.push(Date.now());
     db.prepare(`UPDATE orders SET ${sets.join(",")} WHERE id=?`).run(...vals, o.id);

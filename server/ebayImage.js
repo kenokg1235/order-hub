@@ -109,9 +109,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // eBay trả trang chặn bot (DataDome) thay vì trang sản phẩm → nhận diện để dừng sớm.
 const BLOCK_RE = /Pardon Our Interruption|datadome|captcha-delivery/i;
 
-// Trả { url, blocked }. Có TIMEOUT (không để 1 request treo làm nghẽn hàng đợi) + 1 lần thử lại.
+// Trả { url, blocked, variant } — variant=true khi ảnh là ảnh ĐÚNG MÀU (không phải ảnh mặc định). Có TIMEOUT (không để 1 request treo làm nghẽn hàng đợi) + 1 lần thử lại.
 export async function fetchEbayImage(itemNumber, { timeoutMs = 12000, retries = 1, color = "" } = {}) {
-  if (!itemNumber) return { url: "", blocked: false };
+  if (!itemNumber) return { url: "", blocked: false, variant: false };
   let blocked = false;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
@@ -125,12 +125,13 @@ export async function fetchEbayImage(itemNumber, { timeoutMs = 12000, retries = 
         if (BLOCK_RE.test(html)) blocked = true;
         else {
           // Ưu tiên ảnh theo BIẾN THỂ (màu); không có màu / không tìm được → ảnh mặc định.
-          const img = (color && extractVariantImage(html, color)) || extractEbayImage(html);
-          if (img) return { url: img, blocked: false };
+          const vImg = color ? extractVariantImage(html, color) : "";
+          const img = vImg || extractEbayImage(html);
+          if (img) return { url: img, blocked: false, variant: !!vImg };
         }
       }
     } catch (e) { if (e && e.name === "TimeoutError") blocked = true; }
     if (attempt < retries) await sleep(700);
   }
-  return { url: "", blocked };
+  return { url: "", blocked, variant: false };
 }
