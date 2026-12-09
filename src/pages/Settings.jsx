@@ -49,6 +49,8 @@ export default function Settings() {
       <StatusEditor title="Lý do tính Fail (đơn cancel do lỗi NV — dùng cho Fail rate ở Leaderboard)" list={s.failCancelReasons || []}
         onSave={(l) => saveList("failCancelReasons", l)} />
 
+      <ClaimLimitEditor cfg={s.newOrderClaimLimit} onSave={(v) => saveList("newOrderClaimLimit", v)} />
+
       <CleanupEditor months={s.retentionMonths ?? 2} onSaveMonths={(v) => saveList("retentionMonths", v)} />
 
       <ExportColumnsEditor cols={s.exportColumns} onSave={(l) => saveList("exportColumns", l)} />
@@ -513,6 +515,35 @@ function TelegramEditor({ tg, onSave }) {
       {test && <div style={{ marginTop: 8, color: test.ok ? "#16a34a" : "var(--red)", fontSize: 13 }}>{test.msg}</div>}
       <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
         Lưu token trước rồi bấm <b>Test kết nối</b>. Nếu báo "bị chặn mạng" nghĩa là VPS không ra được Telegram (thường gặp với VPS đặt tại VN).
+      </div>
+    </div>
+  );
+}
+
+// Giới hạn nhận đơn mới lên theo đợt — để cả team đều có đơn.
+function ClaimLimitEditor({ cfg, onSave }) {
+  const c = cfg || {};
+  const [enabled, setEnabled] = useState(c.enabled !== false);
+  const [minutes, setMinutes] = useState(c.minutes || 30);
+  const [max, setMax] = useState(c.max || 10);
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <b>⚖️ Giới hạn nhận đơn mới lên</b>
+      <div className="muted" style={{ fontSize: 13, margin: "6px 0 10px" }}>
+        Khi đơn vừa được chia vào team, trong <b>{minutes || "?"} phút đầu</b> mỗi thành viên chỉ tự nhận tối đa <b>{max || "?"} đơn mới</b>.
+        Hết thời gian đó, đơn còn lại nhận tự do. Admin không bị giới hạn; Admin/Leader chia đơn cho nhân viên cũng không bị giới hạn.
+      </div>
+      <div className="row" style={{ gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+        <label className="row" style={{ gap: 6, cursor: "pointer" }}>
+          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Bật giới hạn
+        </label>
+        <label className="row" style={{ gap: 6 }}>Trong
+          <input className="input" type="number" min={1} style={{ width: 80 }} value={minutes} onChange={(e) => setMinutes(e.target.value)} /> phút đầu
+        </label>
+        <label className="row" style={{ gap: 6 }}>mỗi người tối đa
+          <input className="input" type="number" min={1} style={{ width: 80 }} value={max} onChange={(e) => setMax(e.target.value)} /> đơn
+        </label>
+        <Button variant="primary" onClick={() => onSave({ enabled, minutes: Math.max(1, Number(minutes) || 30), max: Math.max(1, Number(max) || 10) })}>Lưu</Button>
       </div>
     </div>
   );

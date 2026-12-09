@@ -850,6 +850,7 @@ app.put("/api/orders/:id", requireAuth, (req, res) => {
     if (req.user.role !== "Admin") return res.status(403).json({ error: "Chỉ Admin chia team" });
     logChange(req.user, "order", o.id, o.id, "team", o.team, b.team || "");
     sets.push("team=?"); vals.push(b.team || "");
+    if (b.team && b.team !== o.team) { sets.push("team_at=?"); vals.push(Date.now()); }   // mốc đợt mới
   }
   // Mốc chốt đơn (cho Leaderboard theo kỳ): khi lên "Đã Up"/"Đã Cancel".
   if ("masterStatus" in b && b.masterStatus !== o.master_status && ["Đã Up", "Đã Cancel"].includes(b.masterStatus)) {
@@ -919,7 +920,12 @@ app.post("/api/orders/divide", requireAdmin, (req, res) => {
   const now = Date.now();
   const getTeam = db.prepare("SELECT team FROM orders WHERE id=?");
   const stmt = db.prepare("UPDATE orders SET team=?, updated_at=? WHERE id=?");
-  db.transaction((list) => { for (const id of list) { const cur = getTeam.get(id); if (cur) logChange(req.user, "order", id, id, "team", cur.team, team); stmt.run(team, now, id); } })(ids);
+  const stampTeamAt = db.prepare("UPDATE orders SET team_at=? WHERE id=?");   // mốc "đợt mới" cho giới hạn nhận đơn
+  db.transaction((list) => { for (const id of list) {
+    const cur = getTeam.get(id); if (cur) logChange(req.user, "order", id, id, "team", cur.team, team);
+    stmt.run(team, now, id);
+    if (team && (!cur || cur.team !== team)) stampTeamAt.run(now, id);
+  } })(ids);
   res.json({ ok: true, count: ids.length });
 });
 
@@ -1265,11 +1271,34 @@ app.post("/api/orders/:id/claim", requireAuth, (req, res) => {
     return res.status(409).json({ error: "Đơn đã có người nhận — dùng “Xin đơn”" });
   }
   const now = Date.now();
+  // Giới hạn nhận ĐƠN MỚI: trong X phút đầu sau khi đơn được chia vào team, mỗi người tự nhận tối đa N đơn mới
+  // (để cả team đều có đơn). Admin không bị giới hạn; Admin/Leader chia đơn cho NV cũng không bị giới hạn.
+  if (uid === req.user.id && req.user.role !== "Admin") {
+    const lim = newOrderClaimLimit();
+    const winMs = lim.minutes * 60 * 1000;
+    if (lim.enabled && o.team_at && now - o.team_at < winMs) {
+      const held = db.prepare("SELECT COUNT(*) c FROM orders WHERE claimed_by=? AND team_at>? AND claimed_at>=team_at").get(uid, now - winMs).c;
+      if (held >= lim.max) {
+        const freeAt = o.team_at + winMs, mins = Math.max(1, Math.ceil((freeAt - now) / 60000));
+        return res.status(429).json({ error: `Đơn mới lên: mỗi người nhận tối đa ${lim.max} đơn trong ${lim.minutes} phút đầu (bạn đã nhận ${held}). Đơn này mở nhận tự do sau ${mins} phút nữa.` });
+      }
+    }
+  }
   logChange(req.user, "order", o.id, o.id, "claimedBy", o.claimed_name, uname);
   db.prepare("UPDATE orders SET claimed_by=?, claimed_name=?, claimed_at=?, updated_at=? WHERE id=?")
     .run(uid, uname, now, now, o.id);
   res.json({ order: orderFull(db.prepare("SELECT * FROM orders WHERE id=?").get(o.id), req.user) });
 });
+
+// Cấu hình giới hạn nhận đơn mới (Admin chỉnh ở trang Cấu hình). Mặc định: bật, 30 phút, tối đa 10 đơn/người.
+function newOrderClaimLimit() {
+  const c = getSetting("newOrderClaimLimit", null) || {};
+  return {
+    enabled: c.enabled !== false,
+    minutes: Math.max(1, Number(c.minutes) || 30),
+    max: Math.max(1, Number(c.max) || 10),
+  };
+}
 
 // Remove the claim (Admin = any; Leader = own team's orders).
 app.post("/api/orders/:id/unclaim", requireAuth, (req, res) => {
