@@ -16,6 +16,13 @@ export default function CardStock({ currentUser }) {
   const [statusF, setStatusF] = useState("all");       // all | free (chưa giao) | assigned (đã giao)
   const [cf, setCf] = useState({ card: "", recipient: "", note: "", stateZip: "" });
   const setF = (k, v) => setCf((p) => ({ ...p, [k]: v }));
+  // Kho: "auto" = dành cho tự cấp theo yêu cầu | "store" = chỉ lưu trữ (cấp tay)
+  const lsGet = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+  const [poolF, setPoolFState] = useState(() => lsGet("cs.poolF", "all"));          // all | auto | store
+  const setPoolF = (v) => { setPoolFState(v); lsSet("cs.poolF", v); };
+  const [addPool, setAddPoolState] = useState(() => lsGet("cs.addPool", "auto"));   // kho mặc định khi thêm thẻ
+  const setAddPool = (v) => { setAddPoolState(v); lsSet("cs.addPool", v); };
 
   const { cellProps, Bar, close } = useFormulaBar();
   useEffect(() => onLanKeyChange(() => { if (!lanKeyReady()) close(); }), []);
@@ -55,10 +62,10 @@ export default function CardStock({ currentUser }) {
     setBusy(true); setErr("");
     try {
       const rows = [];
-      for (const line of lines) rows.push({ card: await prepareCardForSave(line), note: addNote.trim() });
+      for (const line of lines) rows.push({ card: await prepareCardForSave(line), note: addNote.trim(), pool: addPool });
       const r = await api.post("/api/card-stock", { rows });
       setAddText(""); setAddNote("");
-      setErr(`✓ Đã thêm ${r.added} thẻ vào kho.`); setTimeout(() => setErr(""), 2500);
+      setErr(`✓ Đã thêm ${r.added} thẻ vào kho.${r.autoAssigned ? ` Tự cấp ${r.autoAssigned} thẻ cho yêu cầu đang chờ cùng bang.` : ""}`); setTimeout(() => setErr(""), 4000);
       load();
     } catch (e) {
       if (e.code === "NO_LAN_KEY") setErr("Cần khóa thẻ (ở văn phòng hoặc đã nhập khóa) để nhập số thật — hoặc dán MÃ đã mã hóa.");
@@ -79,9 +86,9 @@ export default function CardStock({ currentUser }) {
     if (!raw) { setErr("Nhập số thẻ"); oneCardRef.current?.focus(); return; }
     setBusy(true); setErr("");
     try {
-      await api.post("/api/card-stock", { rows: [{ card: await prepareCardForSave(raw), stateZip: one.stateZip.trim(), note: one.note.trim() }] });
+      const r = await api.post("/api/card-stock", { rows: [{ card: await prepareCardForSave(raw), stateZip: one.stateZip.trim(), note: one.note.trim(), pool: addPool }] });
       setOneState((p) => ({ ...p, card: "", stateZip: "" }));
-      setErr("✓ Đã thêm 1 thẻ vào kho."); setTimeout(() => setErr(""), 2000);
+      setErr(r.autoAssigned ? "✓ Đã thêm 1 thẻ — và tự cấp ngay cho yêu cầu đang chờ cùng bang." : "✓ Đã thêm 1 thẻ vào kho."); setTimeout(() => setErr(""), 3000);
       load();
     } catch (e) {
       if (e.code === "NO_LAN_KEY") setErr("Cần khóa thẻ (ở văn phòng hoặc đã nhập khóa) để nhập số thật — hoặc dán MÃ đã mã hóa.");
@@ -112,6 +119,7 @@ export default function CardStock({ currentUser }) {
   const T = (v) => String(v || "").toLowerCase();
   const filtered = useMemo(() => stock.filter((s) => {
     const assignedRow = !!(s.recipient || "").trim();
+    if (poolF !== "all" && (s.pool || "store") !== poolF) return false;
     if (statusF === "free" && assignedRow) return false;
     if (statusF === "assigned" && !assignedRow) return false;
     if (cf.card && !T(cardText(s.card)).includes(T(cf.card))) return false;
@@ -119,7 +127,15 @@ export default function CardStock({ currentUser }) {
     if (cf.note && !T(s.note).includes(T(cf.note))) return false;
     if (cf.stateZip && !T(s.stateZip).includes(T(cf.stateZip))) return false;
     return true;
-  }), [stock, cf, statusF, rev]);
+  }), [stock, cf, statusF, poolF, rev]);
+  const poolCount = (p) => { const l = stock.filter((s) => (s.pool || "store") === p); return { all: l.length, free: l.filter((s) => !(s.recipient || "").trim()).length }; };
+  const autoC = poolCount("auto"), storeC = poolCount("store");
+  const PoolSelect = ({ value, onChange, style }) => (
+    <select className="input" style={{ width: "auto", ...style }} value={value} onChange={(e) => onChange(e.target.value)} title="Thẻ vào kho nào">
+      <option value="auto">🤖 Kho auto cấp</option>
+      <option value="store">📦 Kho lưu trữ</option>
+    </select>
+  );
 
   const assigned = stock.filter((s) => (s.recipient || "").trim()).length;
   const fmtDate = (ms) => ms ? new Date(ms).toLocaleString("vi", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
@@ -138,10 +154,15 @@ export default function CardStock({ currentUser }) {
         <b> Người nhận</b> để ghim (tự lưu ngày giao).
       </div>
 
+      <AutoConfig />
+
       <div className="card" style={{ marginBottom: 16 }}>
-        <div className="row" style={{ gap: 6, marginBottom: 10 }}>
+        <div className="row" style={{ gap: 6, marginBottom: 10, flexWrap: "wrap", alignItems: "center" }}>
           <Button sm variant={addMode === "one" ? "primary" : ""} onClick={() => setMode("one")}>➕ Thêm từng thẻ</Button>
           <Button sm variant={addMode === "bulk" ? "primary" : ""} onClick={() => setMode("bulk")}>📋 Thêm nhiều thẻ</Button>
+          <div style={{ flex: 1 }} />
+          <span className="muted" style={{ fontSize: 13 }}>Thêm vào:</span>
+          <PoolSelect value={addPool} onChange={setAddPool} style={{ fontWeight: 600, borderColor: addPool === "auto" ? "var(--primary)" : undefined }} />
         </div>
         {addMode === "one" ? (<>
           <label className="label">Thêm 1 thẻ — điền rồi nhấn <b>Enter</b> (hoặc ＋ Thêm) để thêm tiếp thẻ kế (nhập số thật khi có khóa, hoặc dán MÃ đã mã hóa)</label>
@@ -167,11 +188,18 @@ export default function CardStock({ currentUser }) {
         </>)}
       </div>
 
+      <CardStateStats stock={stock} />
+
       <StateStats stockRev={stock.length + "|" + stock.filter((s) => s.stateZip).length + "|" + assigned} />
 
       {err && <div style={{ color: err.startsWith("✓") ? "var(--green)" : "var(--red)", marginBottom: 10 }}>{err}</div>}
 
       <div className="row" style={{ gap: 6, marginBottom: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <span className="muted" style={{ fontSize: 13 }}>Kho:</span>
+        <Button sm variant={poolF === "all" ? "primary" : ""} onClick={() => setPoolF("all")}>Tất cả</Button>
+        <Button sm variant={poolF === "auto" ? "primary" : ""} onClick={() => setPoolF("auto")} title="Thẻ dành cho tự cấp theo yêu cầu">🤖 Auto cấp ({autoC.free} trống / {autoC.all})</Button>
+        <Button sm variant={poolF === "store" ? "primary" : ""} onClick={() => setPoolF("store")} title="Thẻ chỉ lưu trữ — không bao giờ tự cấp">📦 Lưu trữ ({storeC.free} trống / {storeC.all})</Button>
+        <span style={{ width: 10 }} />
         <span className="muted" style={{ fontSize: 13 }}>Lọc:</span>
         <Button sm variant={statusF === "all" ? "primary" : ""} onClick={() => setStatusF("all")}>Tất cả ({stock.length})</Button>
         <Button sm variant={statusF === "free" ? "primary" : ""} onClick={() => setStatusF("free")}>🟢 Chưa giao ({stock.length - assigned})</Button>
@@ -185,6 +213,7 @@ export default function CardStock({ currentUser }) {
           <table className="table" style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
               <tr>
+                <th style={{ textAlign: "left", width: 150 }}>Kho</th>
                 <th style={{ textAlign: "left", width: 230 }}>Thẻ</th>
                 <th style={{ textAlign: "left", width: 200 }}>Ghi chú</th>
                 <th style={{ textAlign: "left", width: 150 }}>Bang + Zip code</th>
@@ -193,6 +222,7 @@ export default function CardStock({ currentUser }) {
                 <th style={{ width: 50 }}></th>
               </tr>
               <tr>
+                <th></th>
                 <th><input className="input" style={{ padding: "3px 5px", width: "100%", fontSize: 12 }} value={cf.card} placeholder="lọc số thẻ" onChange={(e) => setF("card", e.target.value)} /></th>
                 <th><input className="input" style={{ padding: "3px 5px", width: "100%", fontSize: 12 }} value={cf.note} placeholder="lọc" onChange={(e) => setF("note", e.target.value)} /></th>
                 <th><input className="input" style={{ padding: "3px 5px", width: "100%", fontSize: 12 }} value={cf.stateZip} placeholder="lọc" onChange={(e) => setF("stateZip", e.target.value)} /></th>
@@ -203,6 +233,9 @@ export default function CardStock({ currentUser }) {
             <tbody>
               {filtered.map((s) => (
                 <tr key={s.id} style={{ borderTop: "1px solid var(--border)", background: (s.recipient || "").trim() ? "#f3faf5" : undefined }}>
+                  <td style={{ padding: "6px 4px" }}>
+                    <PoolSelect value={s.pool || "store"} onChange={(v) => saveStock(s.id, { pool: v })} style={{ padding: "4px 6px", fontSize: 12 }} />
+                  </td>
                   <td style={{ padding: "6px 4px" }}>
                     <div className="row" style={{ gap: 4 }}>
                       <input key={"sc" + s.id + "|" + cardText(s.card)} className="input" style={{ padding: "5px 8px", width: 150 }}
@@ -326,6 +359,138 @@ function StateStats({ stockRev }) {
           </div>
         )}
       </>)}
+    </div>
+  );
+}
+
+// 🤖 Cấu hình tự cấp: bật/tắt chung + tích nhân viên được tự cấp thẻ từ Kho auto.
+function AutoConfig() {
+  const [cfg, setCfg] = useState(null);
+  const [err, setErr] = useState("");
+  const [open, setOpen] = useState(() => { try { return localStorage.getItem("cs.autoOpen") === "1"; } catch { return false; } });
+  const toggleOpen = () => setOpen((v) => { try { localStorage.setItem("cs.autoOpen", v ? "0" : "1"); } catch {} return !v; });
+  const [q, setQ] = useState("");
+  async function load() { try { setCfg(await api.get("/api/card-stock/auto-config")); setErr(""); } catch (e) { setErr(e.message); } }
+  useEffect(() => { load(); }, []);
+  async function save(body) { try { await api.put("/api/card-stock/auto-config", body); load(); } catch (e) { setErr(e.message); } }
+  if (!cfg) return err ? <div style={{ color: "var(--red)", marginBottom: 10 }}>{err}</div> : null;
+  const onCount = cfg.users.filter((u) => u.auto).length;
+  const shown = cfg.users.filter((u) => !q.trim() || u.name.toLowerCase().includes(q.trim().toLowerCase()));
+  return (
+    <div className="card" style={{ marginBottom: 16, padding: 0, overflow: "hidden", borderColor: cfg.enabled ? "var(--primary)" : undefined }}>
+      <div style={{ padding: "10px 16px", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <b style={{ cursor: "pointer" }} onClick={toggleOpen}>{open ? "▾" : "▸"} 🤖 Tự cấp thẻ theo yêu cầu</b>
+        <label className="row" style={{ gap: 6, cursor: "pointer" }}>
+          <input type="checkbox" checked={cfg.enabled} onChange={(e) => save({ enabled: e.target.checked })} />
+          {cfg.enabled ? <span className="badge green">Đang bật</span> : <span className="badge">Đang tắt</span>}
+        </label>
+        <span className="muted" style={{ fontSize: 13 }}>{onCount}/{cfg.users.length} nhân viên được tự cấp</span>
+      </div>
+      {open && (
+        <div style={{ padding: "0 16px 12px", borderTop: "1px solid var(--border)" }}>
+          <div className="muted" style={{ fontSize: 12, margin: "8px 0" }}>
+            Yêu cầu thẻ có ghi bang (vd "Texas 78253") → app lấy thẻ trống trong <b>🤖 Kho auto cấp</b> cùng bang, ưu tiên zip gần nhất.
+            Thẻ ở <b>📦 Kho lưu trữ</b> không bao giờ tự cấp. Bỏ tích nhân viên nào thì yêu cầu của người đó phải cấp tay.
+          </div>
+          <div className="row" style={{ gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
+            <input className="input" style={{ width: 180, padding: "4px 8px" }} value={q} placeholder="Tìm nhân viên…" onChange={(e) => setQ(e.target.value)} />
+          </div>
+          <div className="row" style={{ flexWrap: "wrap", gap: "6px 16px" }}>
+            {shown.map((u) => (
+              <label key={u.id} className="row" style={{ gap: 5, cursor: "pointer", minWidth: 160 }}>
+                <input type="checkbox" checked={u.auto} onChange={(e) => save({ userId: u.id, auto: e.target.checked })} />
+                <span style={{ fontWeight: u.auto ? 600 : 400, color: u.auto ? undefined : "var(--muted, #888)" }}>{u.name}</span>
+                <span className="muted" style={{ fontSize: 11 }}>{u.role}</span>
+              </label>
+            ))}
+          </div>
+          {err && <div style={{ color: "var(--red)", marginTop: 6 }}>{err}</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 💳 Thẻ trống trong kho theo Bang → bấm 1 bang để xem Zip code (giống thống kê đơn chưa xử lý).
+// Tính ngay ở trình duyệt từ danh sách kho; chỉ đếm thẻ CHƯA giao (chưa có người nhận).
+function CardStateStats({ stock }) {
+  const [open, setOpen] = useState(() => { try { return localStorage.getItem("cs.cardStatsOpen") !== "0"; } catch { return true; } });
+  const toggleOpen = () => setOpen((v) => { try { localStorage.setItem("cs.cardStatsOpen", v ? "0" : "1"); } catch {} return !v; });
+  const [expanded, setExpanded] = useState({});
+  const [q, setQ] = useState("");
+  const data = useMemo(() => {
+    const states = {}; let total = 0, noState = 0;
+    for (const c of stock) {
+      if ((c.recipient || "").trim()) continue;
+      total++;
+      // Bang/zip do máy chủ đọc (cùng cách với tự cấp: "CA 90001", "Texas 75001", "TX75001"…)
+      const st = c.parsed?.state || "";
+      if (!st) { noState++; continue; }
+      const zip = c.parsed?.zip || "(không zip)";
+      const pool = c.pool === "auto" ? "auto" : "store";
+      const S = states[st] || (states[st] = { state: st, count: 0, auto: 0, store: 0, zips: {} });
+      S.count++; S[pool]++;
+      const Z = S.zips[zip] || (S.zips[zip] = { zip, count: 0, auto: 0, store: 0 });
+      Z.count++; Z[pool]++;
+    }
+    const list = Object.values(states).map((S) => ({ ...S, zips: Object.values(S.zips).sort((a, b) => b.count - a.count || a.zip.localeCompare(b.zip)) }))
+      .sort((a, b) => b.count - a.count || a.state.localeCompare(b.state));
+    return { total, noState, states: list };
+  }, [stock]);
+  const qq = q.trim();
+  const states = data.states.filter((S) => !qq || S.state.includes(qq.toUpperCase()) || S.zips.some((z) => z.zip.startsWith(qq)));
+  const allOpen = states.length > 0 && states.every((S) => expanded[S.state]);
+  const n = (v, color) => v > 0 ? <span className={"badge " + color}>{v}</span> : <span className="muted">—</span>;
+  return (
+    <div className="card" style={{ padding: 0, overflow: "hidden", marginBottom: 16 }}>
+      <div style={{ padding: "12px 16px", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", borderBottom: open ? "1px solid var(--border)" : "none" }}>
+        <b style={{ cursor: "pointer" }} onClick={toggleOpen}>{open ? "▾" : "▸"} 💳 Thẻ trống trong kho theo bang</b>
+        <Badge color="green">{data.total} thẻ trống</Badge>
+        <Badge color="blue">{data.states.length} bang</Badge>
+        {data.noState > 0 && <Badge title="Thẻ chưa nhập Bang + Zip — không tự cấp được">{data.noState} chưa có bang</Badge>}
+        <div style={{ flex: 1 }} />
+        {open && <>
+          <input className="input" style={{ width: 150, padding: "4px 8px" }} value={q} placeholder="Tìm bang / zip…" onChange={(e) => setQ(e.target.value)} />
+          <Button sm onClick={() => setExpanded(allOpen ? {} : Object.fromEntries(states.map((S) => [S.state, true])))}>{allOpen ? "Thu gọn hết" : "Mở hết"}</Button>
+        </>}
+      </div>
+      {open && (
+        <div style={{ maxHeight: 420, overflowY: "auto", padding: "8px 0" }}>
+          <table className="tbl" style={{ width: "100%" }}>
+            <thead><tr>
+              <th style={{ textAlign: "left" }}>Bang</th>
+              <th style={{ textAlign: "right", width: 110 }}>Thẻ trống</th>
+              <th style={{ textAlign: "right", width: 120 }}>🤖 Auto cấp</th>
+              <th style={{ textAlign: "right", width: 120 }}>📦 Lưu trữ</th>
+              <th style={{ textAlign: "right", width: 90 }}>Số zip</th>
+            </tr></thead>
+            <tbody>
+              {states.map((S) => (
+                <React.Fragment key={S.state}>
+                  <tr style={{ cursor: "pointer", background: expanded[S.state] ? "var(--blue-bg, #eef4ff)" : undefined }}
+                    onClick={() => setExpanded((p) => ({ ...p, [S.state]: !p[S.state] }))}>
+                    <td style={{ fontWeight: 700 }}>{expanded[S.state] ? "▾" : "▸"} {S.state}</td>
+                    <td style={{ textAlign: "right", fontWeight: 700 }}>{S.count}</td>
+                    <td style={{ textAlign: "right" }}>{n(S.auto, "green")}</td>
+                    <td style={{ textAlign: "right" }}>{n(S.store, "blue")}</td>
+                    <td style={{ textAlign: "right" }} className="muted">{S.zips.length}</td>
+                  </tr>
+                  {expanded[S.state] && S.zips.map((z) => (
+                    <tr key={S.state + z.zip} style={{ fontSize: 13 }}>
+                      <td style={{ paddingLeft: 36, fontFamily: "monospace" }}>{S.state} {z.zip}</td>
+                      <td style={{ textAlign: "right" }}>{z.count}</td>
+                      <td style={{ textAlign: "right" }}>{n(z.auto, "green")}</td>
+                      <td style={{ textAlign: "right" }}>{n(z.store, "blue")}</td>
+                      <td></td>
+                    </tr>
+                  ))}
+                </React.Fragment>
+              ))}
+              {states.length === 0 && <tr><td colSpan={5} className="muted" style={{ textAlign: "center", padding: 16 }}>{data.total === 0 ? "Kho không còn thẻ trống" : (data.states.length ? "Không có bang/zip khớp" : "Chưa thẻ trống nào có Bang + Zip")}</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

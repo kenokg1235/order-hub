@@ -75,7 +75,10 @@ export default function Requests({ currentUser }) {
 
   async function create() {
     if (!newContent.trim()) return;
-    try { await api.post("/api/card-requests", { content: newContent.trim() }); setNewContent(""); load(); }
+    try {
+      const r = await api.post("/api/card-requests", { content: newContent.trim() }); setNewContent(""); load();
+      if (r.autoAssigned) { setErr("✓ Đã tự cấp thẻ từ kho (cùng bang) cho yêu cầu này."); setTimeout(() => setErr(""), 4000); }
+    }
     catch (e) { setErr(e.message); }
   }
   async function update(id, body) {
@@ -114,7 +117,7 @@ export default function Requests({ currentUser }) {
         <Badge color="blue">💳 Tổng balance: ${Math.round(totals.balance * 100) / 100}</Badge>
         <Badge color="blue">{reqs.length} yêu cầu</Badge>
       </div>
-      {err && <div style={{ color: "var(--red)", marginBottom: 10 }}>{err}</div>}
+      {err && <div style={{ color: err.startsWith("✓") ? "var(--green)" : "var(--red)", marginBottom: 10 }}>{err}</div>}
 
       <div className="card" style={{ marginBottom: 16 }}>
         <label className="label">Tạo yêu cầu mới</label>

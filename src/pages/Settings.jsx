@@ -49,6 +49,17 @@ export default function Settings() {
       <StatusEditor title="Lý do tính Fail (đơn cancel do lỗi NV — dùng cho Fail rate ở Leaderboard)" list={s.failCancelReasons || []}
         onSave={(l) => saveList("failCancelReasons", l)} />
 
+      <div className="card" style={{ marginBottom: 16 }}>
+        <label className="row" style={{ gap: 8, cursor: "pointer" }}>
+          <input type="checkbox" checked={s.autoAssignCards !== false} onChange={(e) => saveList("autoAssignCards", e.target.checked)} />
+          <b>🤖 Tự cấp thẻ từ Kho thẻ theo yêu cầu</b>
+        </label>
+        <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>
+          Yêu cầu thẻ ghi bang (vd "Texas 78253", "ny") → nếu <b>🤖 Kho auto cấp</b> còn thẻ trống <b>cùng bang</b> thì cấp ngay (thẻ ở Kho lưu trữ không tự cấp; chọn nhân viên được tự cấp ở trang Kho thẻ), ưu tiên thẻ có zip <b>gần zip yêu cầu nhất</b>.
+          Yêu cầu không ghi bang (vd "random") không tự cấp. Kiểm tra lại mỗi khi có yêu cầu mới hoặc thêm thẻ vào kho.
+        </div>
+      </div>
+
       <ClaimLimitEditor cfg={s.newOrderClaimLimit} onSave={(v) => saveList("newOrderClaimLimit", v)} />
 
       <CleanupEditor months={s.retentionMonths ?? 2} onSaveMonths={(v) => saveList("retentionMonths", v)} />

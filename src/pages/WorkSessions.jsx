@@ -110,6 +110,47 @@ export default function WorkSessions({ currentUser }) {
     );
   };
 
+  // Thống kê theo BANG: đơn đã xử lý ở bang nào (bang của đơn) + thẻ bang nào đã dùng (bang của thẻ).
+  const ByState = ({ st }) => {
+    const rows = st.byState || [];
+    if (!rows.length) return null;
+    const tot = rows.reduce((a, r) => ({ p: a.p + r.processed, o: a.o + r.orders, c: a.c + r.cards, s: a.s + (r.sameCards || 0) }), { p: 0, o: 0, c: 0, s: 0 });
+    return (
+      <div style={{ overflowX: "auto", marginTop: 10 }}>
+        <table className="tbl" style={{ minWidth: 420 }}>
+          <thead><tr>
+            <th>📍 Bang</th>
+            <th style={{ textAlign: "right" }} title="Số lần note 'Đã xử lý' trong buổi cho đơn có địa chỉ ở bang này">Số lần xử lý</th>
+            <th style={{ textAlign: "right" }} title="Số đơn khác nhau ở bang này đã được note 'Đã xử lý' trong buổi">Số đơn</th>
+            <th style={{ textAlign: "right" }} title="Số thẻ BANG NÀY (theo bang ghi ở yêu cầu thẻ / Kho thẻ) đã dùng cho các lần xử lý trong buổi">🎴 Thẻ bang này đã dùng</th>
+            <th style={{ textAlign: "right" }} title="Trong số đơn bang này: bao nhiêu thẻ dùng là thẻ CÙNG BANG với đơn">Thẻ cùng bang đơn</th>
+          </tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.state}>
+                <td style={{ fontWeight: 600 }}>{r.state === "?" ? <span className="muted">Không rõ bang</span> : r.state}</td>
+                <td style={{ textAlign: "right", fontWeight: 700, color: "#2563eb" }}>{r.processed || <span className="muted">—</span>}</td>
+                <td style={{ textAlign: "right" }}>{r.orders || <span className="muted">—</span>}</td>
+                <td style={{ textAlign: "right", fontWeight: 700, color: "#9333ea" }}>{r.cards || <span className="muted">—</span>}</td>
+                <td style={{ textAlign: "right" }} className="muted">{r.state === "?" ? "" : (r.sameCards || "—")}</td>
+              </tr>
+            ))}
+            <tr style={{ background: "var(--green-bg)", fontWeight: 700 }}>
+              <td>TỔNG</td>
+              <td style={{ textAlign: "right" }}>{tot.p}</td>
+              <td style={{ textAlign: "right" }}>{tot.o}</td>
+              <td style={{ textAlign: "right" }}>{tot.c}</td>
+              <td style={{ textAlign: "right" }}>{tot.s}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
+          Bang của <b>đơn</b> lấy từ Address; bang của <b>thẻ</b> lấy từ nội dung yêu cầu thẻ (hoặc Bang + Zip ở Kho thẻ). "Không rõ bang" = thẻ/đơn không đọc được bang.
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div style={{ maxWidth: 900 }}>
       <h2 style={{ margin: "0 0 6px" }}>⏱️ Buổi làm việc</h2>
@@ -153,6 +194,10 @@ export default function WorkSessions({ currentUser }) {
             {active.stats.bySite && active.stats.bySite.length > 0
               ? <BySite st={active.stats} />
               : <div className="muted" style={{ fontSize: 13 }}>Chưa có site nào trong buổi — nhân viên dán link vào cột <b>Site</b> ở Sheet Con cho đơn đã xử lý.</div>}
+            <div style={{ fontWeight: 600, marginTop: 14, marginBottom: 2 }}>📍 Theo bang</div>
+            {active.stats.byState && active.stats.byState.length > 0
+              ? <ByState st={active.stats} />
+              : <div className="muted" style={{ fontSize: 13 }}>Chưa có đơn nào được note "Đã xử lý" trong buổi.</div>}
           </>
         ) : (
           <div className="row" style={{ gap: 12 }}>
@@ -185,6 +230,12 @@ export default function WorkSessions({ currentUser }) {
             <details style={{ marginTop: 6 }}>
               <summary style={{ cursor: "pointer", fontSize: 13, color: "var(--primary)" }}>🌐 Theo site ({s.stats.bySite.length})</summary>
               <BySite st={s.stats} />
+            </details>
+          )}
+          {s.stats.byState && s.stats.byState.length > 0 && (
+            <details style={{ marginTop: 6 }}>
+              <summary style={{ cursor: "pointer", fontSize: 13, color: "var(--primary)" }}>📍 Theo bang ({s.stats.byState.filter((r) => r.state !== "?").length})</summary>
+              <ByState st={s.stats} />
             </details>
           )}
         </div>

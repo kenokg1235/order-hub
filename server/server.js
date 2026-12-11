@@ -1903,7 +1903,8 @@ app.post("/api/card-requests", requireAuth, blockLister, (req, res) => {
     .run(id, req.user.id, req.user.name, String(req.body.content || ""), "", "", seq, getActiveMonth(), now, now);
   _cardReqCache = {};
   notify(cardManagersForRequester(req.user.id), "card-request", `🎴 Yêu cầu thẻ mới từ ${req.user.name}: ${String(req.body.content || "").slice(0, 80)}`, "", userTeams(req.user.id));
-  res.json({ request: cardOut(db.prepare("SELECT * FROM card_requests WHERE id=?").get(id)) });
+  const auto = runAutoAssign();   // có thẻ kho cùng bang → cấp ngay
+  res.json({ request: cardOut(db.prepare("SELECT * FROM card_requests WHERE id=?").get(id)), autoAssigned: auto > 0 && !!db.prepare("SELECT card_value FROM card_requests WHERE id=?").get(id).card_value });
 });
 
 // Update: owner edits content/status; manager fills card + status.
@@ -1946,6 +1947,7 @@ app.put("/api/card-requests/:id", requireAuth, blockLister, (req, res) => {
     notify([r.requester_id], "card-issued", `✅ Thẻ đã được cấp cho yêu cầu của bạn (xem ở mục Yêu cầu thẻ).`);
   if ("status" in b && b.status && b.status !== r.status)
     notify(cardManagersForRequester(r.requester_id), "card-status", `🔄 Trạng thái thẻ "${r.content || r.requester_name}" → ${b.status} (NV ${r.requester_name})`, "", userTeams(r.requester_id));
+  if ("content" in b && !r.card_value) runAutoAssign();   // sửa bang/zip → thử cấp lại từ kho
   const updated = db.prepare("SELECT * FROM card_requests WHERE id=?").get(r.id);
   res.json({ request: isManager ? cardOutFull(updated) : cardOut(updated) });
 });
@@ -1968,10 +1970,113 @@ app.get("/api/sites", requireAuth, (req, res) => {
   res.json({ sites: db.prepare("SELECT DISTINCT site FROM purchases WHERE COALESCE(site,'')!='' ORDER BY site").all().map((r) => r.site) });
 });
 
+// ── TỰ CẤP THẺ TỪ KHO theo yêu cầu: BẮT BUỘC cùng bang, ưu tiên zip của thẻ gần zip yêu cầu nhất ──
+// Nội dung yêu cầu là chữ tự do ("Texas 78253", "ny", "Maryland 20715 ko tien", "MI 49093") → đọc bang + zip.
+const US_STATES = { AL:"alabama", AK:"alaska", AZ:"arizona", AR:"arkansas", CA:"california", CO:"colorado", CT:"connecticut",
+  DE:"delaware", DC:"district of columbia", FL:"florida", GA:"georgia", HI:"hawaii", ID:"idaho", IL:"illinois", IN:"indiana",
+  IA:"iowa", KS:"kansas", KY:"kentucky", LA:"louisiana", ME:"maine", MD:"maryland", MA:"massachusetts", MI:"michigan",
+  MN:"minnesota", MS:"mississippi", MO:"missouri", MT:"montana", NE:"nebraska", NV:"nevada", NH:"new hampshire",
+  NJ:"new jersey", NM:"new mexico", NY:"new york", NC:"north carolina", ND:"north dakota", OH:"ohio", OK:"oklahoma",
+  OR:"oregon", PA:"pennsylvania", RI:"rhode island", SC:"south carolina", SD:"south dakota", TN:"tennessee", TX:"texas",
+  UT:"utah", VT:"vermont", VA:"virginia", WA:"washington", WV:"west virginia", WI:"wisconsin", WY:"wyoming" };
+// 3 số đầu zip → bang (USPS). Ngoại lệ đặt TRƯỚC dải lớn: 733 TX (trong dải OK), 201 VA (trong DC), 055 MA (trong VT), 005 NY.
+const ZIP3_RANGES = [[5,5,"NY"],[733,733,"TX"],[885,885,"TX"],[201,201,"VA"],[55,55,"MA"],[569,569,"DC"],
+  [10,27,"MA"],[28,29,"RI"],[30,38,"NH"],[39,49,"ME"],[50,59,"VT"],[60,69,"CT"],[70,89,"NJ"],[100,149,"NY"],[150,196,"PA"],
+  [197,199,"DE"],[200,205,"DC"],[206,219,"MD"],[220,246,"VA"],[247,268,"WV"],[270,289,"NC"],[290,299,"SC"],[300,319,"GA"],
+  [398,399,"GA"],[320,349,"FL"],[350,369,"AL"],[370,385,"TN"],[386,397,"MS"],[400,427,"KY"],[430,459,"OH"],[460,479,"IN"],
+  [480,499,"MI"],[500,528,"IA"],[530,549,"WI"],[550,567,"MN"],[570,577,"SD"],[580,588,"ND"],[590,599,"MT"],[600,629,"IL"],
+  [630,658,"MO"],[660,679,"KS"],[680,693,"NE"],[700,714,"LA"],[716,729,"AR"],[730,749,"OK"],[750,799,"TX"],[800,816,"CO"],
+  [820,831,"WY"],[832,838,"ID"],[840,847,"UT"],[850,865,"AZ"],[870,884,"NM"],[889,898,"NV"],[900,961,"CA"],[967,968,"HI"],
+  [970,979,"OR"],[980,994,"WA"],[995,999,"AK"]];
+function stateFromZip(zip) {
+  const p = Number(String(zip).slice(0, 3));
+  const hit = ZIP3_RANGES.find(([a, b]) => p >= a && p <= b);
+  return hit ? hit[2] : "";
+}
+// Tên dài trước ("west virginia" trước "virginia", "arkansas" trước "kansas").
+const STATE_NAMES = Object.entries(US_STATES).sort((a, b) => b[1].length - a[1].length);
+function parseStateZipText(text) {
+  let t = " " + String(text || "").toLowerCase()
+    .replace(/([a-z])(\d)/g, "$1 $2").replace(/(\d)([a-z])/g, "$1 $2")   // "Florida33032" → "florida 33032"
+    .replace(/[^a-z0-9]+/g, " ").trim() + " ";
+  t = t.replace(/ (newyork|nyork|nyc) /g, " new york ").replace(/ washington d ?c /g, " district of columbia ");                 // viết dính / tắt hay gặp
+  const zm = t.match(/ (\d{5})(?: \d{4})? /);
+  const zip = zm ? zm[1] : "";
+  for (const [code, name] of STATE_NAMES) if (t.includes(" " + name + " ")) return { state: code, zip };
+  // Không có tên đầy đủ → mã 2 chữ: ưu tiên từ ĐẦU TIÊN ("ny", "MI 49093"), sau đó từ đứng ngay trước zip.
+  const words = t.trim().split(" ");
+  if (US_STATES[(words[0] || "").toUpperCase()]) return { state: words[0].toUpperCase(), zip };
+  if (zip) { const i = words.indexOf(zip); const w = (words[i - 1] || "").toUpperCase(); if (i > 0 && US_STATES[w]) return { state: w, zip }; }
+  // Gõ sai tên bang ("Texax 75032", "Indian 46514") nhưng có zip → suy bang từ 3 số đầu của zip.
+  if (zip) return { state: stateFromZip(zip), zip };
+  return { state: "", zip };
+}
+const autoAssignEnabled = () => getSetting("autoAssignCards", true) !== false;
+// Nhân viên TẮT tự cấp (danh sách loại trừ → nhân viên mới mặc định ĐƯỢC tự cấp).
+const autoCardOffUsers = () => new Set(getSetting("autoCardOffUsers", []) || []);
+// Chọn thẻ kho còn trống CÙNG BANG; zip gần nhất (|zip thẻ − zip yêu cầu| nhỏ nhất); thẻ không zip xếp sau;
+// yêu cầu không có zip → thẻ nhập kho sớm nhất.
+function pickStockCard(state, zip) {
+  // CHỈ lấy từ KHO AUTO (pool='auto'); kho lưu trữ không bao giờ tự cấp.
+  const free = db.prepare("SELECT * FROM card_stock WHERE COALESCE(recipient,'')='' AND card_value!='' AND pool='auto' ORDER BY created_at ASC").all()
+    .map((c) => ({ c, p: parseStateZipText(c.state_zip) })).filter((x) => x.p.state === state);
+  if (!free.length) return null;
+  const dist = (x) => (zip && x.p.zip) ? Math.abs(Number(x.p.zip) - Number(zip)) : Infinity;
+  free.sort((a, b) => dist(a) - dist(b) || a.c.created_at - b.c.created_at);
+  return free[0].c;
+}
+// Quét yêu cầu CHƯA có thẻ (cũ nhất trước) → cấp thẻ kho phù hợp. Gọi khi có yêu cầu mới / sửa nội dung / thêm thẻ kho.
+function autoAssignCards() {
+  if (!autoAssignEnabled()) return 0;
+  let n = 0;
+  const pending = db.prepare("SELECT * FROM card_requests WHERE COALESCE(card_value,'')='' AND COALESCE(status,'')='' ORDER BY created_at ASC").all();
+  const off = autoCardOffUsers();
+  for (const r of pending) {
+    if (off.has(r.requester_id)) continue;   // nhân viên này không được tự cấp → cấp tay
+    const { state, zip } = parseStateZipText(r.content);
+    if (!state) continue;
+    const c = pickStockCard(state, zip);
+    if (!c) continue;
+    const now = Date.now();
+    const note = `🤖 Tự cấp từ kho (${c.state_zip || state}) cho yêu cầu ${state}${zip ? " " + zip : ""}`;
+    db.transaction(() => {
+      db.prepare("UPDATE card_requests SET card_value=?, admin_note=CASE WHEN COALESCE(admin_note,'')='' THEN ? ELSE admin_note || ' | ' || ? END, updated_at=? WHERE id=? AND COALESCE(card_value,'')=''")
+        .run(c.card_value, note, note, now, r.id);
+      db.prepare("UPDATE card_stock SET recipient=?, assigned_at=? WHERE id=?").run(r.requester_name, now, c.id);
+    })();
+    notify([r.requester_id], "card-issued", `✅ Thẻ đã được tự cấp từ kho cho yêu cầu "${String(r.content || "").slice(0, 40)}" (xem ở mục Yêu cầu thẻ).`);
+    n++;
+  }
+  if (n) _cardReqCache = {};
+  return n;
+}
+const runAutoAssign = () => { try { return autoAssignCards(); } catch (e) { console.error("autoAssignCards", e); return 0; } };
+
 // ── Kho thẻ (card_stock): thẻ Admin/người mua nhập sẵn, mã hóa; ghim tên người nhận khi giao ──
 const isCardManager = (u) => u.role === "Admin" || u.canCardStock;   // Admin hoặc người được Admin cấp quyền Kho thẻ
 const cardStockOut = (r) => ({ id: r.id, card: r.card_value, note: r.note || "", recipient: r.recipient || "",
-  stateZip: r.state_zip || "", assignedAt: r.assigned_at || 0, createdAt: r.created_at });
+  stateZip: r.state_zip || "", parsed: parseStateZipText(r.state_zip), pool: r.pool === "auto" ? "auto" : "store", assignedAt: r.assigned_at || 0, createdAt: r.created_at });
+
+// Cấu hình tự cấp (người quản lý Kho thẻ): bật/tắt chung + chọn nhân viên được tự cấp.
+app.get("/api/card-stock/auto-config", requireAuth, (req, res) => {
+  if (!isCardManager(req.user)) return res.status(403).json({ error: "Không có quyền" });
+  const off = autoCardOffUsers();
+  const users = db.prepare("SELECT id,name,role,team_ids FROM users WHERE active=1 AND role!='Lister' ORDER BY name").all()
+    .map((u) => ({ id: u.id, name: u.name, role: u.role, teamIds: JSON.parse(u.team_ids || "[]"), auto: !off.has(u.id) }));
+  res.json({ enabled: autoAssignEnabled(), users });
+});
+app.put("/api/card-stock/auto-config", requireAuth, (req, res) => {
+  if (!isCardManager(req.user)) return res.status(403).json({ error: "Không có quyền" });
+  const b = req.body || {};
+  if ("enabled" in b) setSetting("autoAssignCards", !!b.enabled);
+  if (b.userId) {
+    const off = autoCardOffUsers();
+    if (b.auto) off.delete(String(b.userId)); else off.add(String(b.userId));
+    setSetting("autoCardOffUsers", [...off]);
+  }
+  runAutoAssign();   // vừa bật lại → cấp ngay cho yêu cầu đang chờ
+  res.json({ ok: true });
+});
 
 app.get("/api/card-stock", requireAuth, (req, res) => {
   if (!isCardManager(req.user)) return res.status(403).json({ error: "Không có quyền" });
@@ -1984,7 +2089,7 @@ app.post("/api/card-stock", requireAuth, (req, res) => {
   if (!isCardManager(req.user)) return res.status(403).json({ error: "Không có quyền" });
   const b = req.body || {};
   const list = Array.isArray(b.rows) ? b.rows : [{ card: b.card, note: b.note, stateZip: b.stateZip }];
-  const ins = db.prepare("INSERT INTO card_stock (id,card_value,note,state_zip,recipient,assigned_at,created_by,created_at) VALUES (?,?,?,?,?,0,?,?)");
+  const ins = db.prepare("INSERT INTO card_stock (id,card_value,note,state_zip,pool,recipient,assigned_at,created_by,created_at) VALUES (?,?,?,?,?,?,0,?,?)");
   let added = 0, now = Date.now();
   const tx = db.transaction((rows) => {
     for (let i = 0; i < rows.length; i++) {
@@ -1992,13 +2097,15 @@ app.post("/api/card-stock", requireAuth, (req, res) => {
       const card = String(r.card || "").trim();
       if (!card) continue;
       if (plaintextCard({ card })) return "PLAINTEXT";
-      ins.run(newId("stk"), card, String(r.note || ""), String(r.stateZip || "").trim().replace(/\s+/g, " "), "", req.user.id, now + (rows.length - i));
+      ins.run(newId("stk"), card, String(r.note || ""), String(r.stateZip || "").trim().replace(/\s+/g, " "),
+        (r.pool || b.pool) === "auto" ? "auto" : "store", "", req.user.id, now + (rows.length - i));
       added++;
     }
   });
   const bad = tx(list);
   if (bad === "PLAINTEXT") return res.status(400).json({ error: "Thẻ phải ở dạng mã hóa — cần ở văn phòng (có khóa) hoặc đã nhập khóa." });
-  res.json({ ok: true, added });
+  const autoAssigned = added ? runAutoAssign() : 0;   // thẻ mới vào kho → cấp cho yêu cầu đang chờ cùng bang
+  res.json({ ok: true, added, autoAssigned });
 });
 
 // Sửa thẻ kho: card / note / recipient. Ghim recipient lần đầu → đóng dấu thời điểm giao.
@@ -2012,6 +2119,7 @@ app.put("/api/card-stock/:id", requireAuth, (req, res) => {
   if ("card" in b) { sets.push("card_value=?"); vals.push(String(b.card || "").trim()); }
   if ("note" in b) { sets.push("note=?"); vals.push(String(b.note || "")); }
   if ("stateZip" in b) { sets.push("state_zip=?"); vals.push(String(b.stateZip || "").trim().replace(/\s+/g, " ")); }
+  if ("pool" in b) { sets.push("pool=?"); vals.push(b.pool === "auto" ? "auto" : "store"); }
   if ("recipient" in b) {
     const name = String(b.recipient || "").trim();
     sets.push("recipient=?"); vals.push(name);
@@ -2020,6 +2128,7 @@ app.put("/api/card-stock/:id", requireAuth, (req, res) => {
     if (!name) { sets.push("assigned_at=?"); vals.push(0); }
   }
   if (sets.length) db.prepare(`UPDATE card_stock SET ${sets.join(",")} WHERE id=?`).run(...vals, r.id);
+  if ("stateZip" in b || "recipient" in b || "card" in b || "pool" in b) runAutoAssign();   // thẻ vừa có bang / được trả lại kho → thử cấp
   res.json({ card: cardStockOut(db.prepare("SELECT * FROM card_stock WHERE id=?").get(r.id)) });
 });
 
@@ -2715,7 +2824,36 @@ function sessionStats(s, e, teams = null) {
     ensureSite(r.site).up = r.c;
   const bySite = Object.values(siteMap).sort((a, b) => b.total - a.total);
 
-  return { up, cancel, cards: allCards.size, processed, bySite,
+  // Thống kê theo BANG trong buổi: mỗi lần note "Đã xử lý" → bang của ĐƠN (từ Address);
+  // thẻ dùng trên dòng đó → bang của THẺ (từ nội dung yêu cầu thẻ, không có thì Bang+Zip ở Kho thẻ).
+  const stateMap = {};
+  const ensureState = (st) => stateMap[st] || (stateMap[st] = { state: st, processed: 0, _orders: new Set(), _cards: new Set(), _sameCards: new Set() });
+  const cardStateMemo = new Map();
+  const reqOfCard = db.prepare("SELECT content FROM card_requests WHERE card_value=? ORDER BY created_at DESC LIMIT 1");
+  const stockOfCard = db.prepare("SELECT state_zip FROM card_stock WHERE card_value=? LIMIT 1");
+  const cardState = (cv) => {
+    if (cardStateMemo.has(cv)) return cardStateMemo.get(cv);
+    const rq = reqOfCard.get(cv); let st = rq ? parseStateZipText(rq.content).state : "";
+    if (!st) { const sk = stockOfCard.get(cv); st = sk ? parseStateZipText(sk.state_zip).state : ""; }
+    cardStateMemo.set(cv, st); return st;
+  };
+  for (const r of db.prepare(`SELECT a.order_id AS oid, o.address AS addr, p.card AS card
+      FROM audit_log a JOIN orders o ON o.id=a.order_id LEFT JOIN purchases p ON p.id=a.entity_id
+      WHERE a.entity='purchase' AND a.field='processStatus' AND a.new_value=? AND COALESCE(a.undone,0)=0
+        AND a.created_at>=? AND a.created_at<=?` + tqo).all(PROCESSED_STATUS, s, end, ...tv)) {
+    const os = (parseStateZip(r.addr) || {}).state || "?";
+    const S = ensureState(os); S.processed++; S._orders.add(r.oid);
+    if (r.card) {
+      const cs = cardState(r.card) || "?";
+      ensureState(cs)._cards.add(r.card);
+      if (cs === os && cs !== "?") S._sameCards.add(r.card);
+    }
+  }
+  const byState = Object.values(stateMap).map((x) => ({ state: x.state, processed: x.processed, orders: x._orders.size,
+    cards: x._cards.size, sameCards: x._sameCards.size }))
+    .sort((a, b) => (a.state === "?") - (b.state === "?") || b.processed - a.processed || b.cards - a.cards || a.state.localeCompare(b.state));
+
+  return { up, cancel, cards: allCards.size, processed, bySite, byState,
     byUser: Object.values(byUser).sort((a, b) => b.processed - a.processed || b.cards - a.cards || b.up - a.up) };
 }
 // Cache stats buổi ĐÃ kết thúc theo id|nhóm team (window cố định) — không tính lại mỗi lần poll.
