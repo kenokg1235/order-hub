@@ -326,6 +326,7 @@ app.put("/api/stores/:name/status", requireAuth, (req, res) => {
 function getSetting(key, def) { const r = db.prepare("SELECT value FROM settings WHERE key=?").get(key); try { return r ? JSON.parse(r.value) : def; } catch { return def; } }
 function setSetting(key, value) { db.prepare("INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key, JSON.stringify(value)); }
 const getActiveMonth = () => getSetting("activeMonth", "");
+let salaryHooks = null;   // gán khi đăng ký route lương — dùng để trừ lương đơn tháng cũ bị cancel ngược
 function nextMonth(ym) {
   const [y, m] = String(ym).split("-").map(Number);
   const d = new Date(y, m, 1);   // m is 1-based → index m = next month
@@ -664,6 +665,7 @@ app.post("/api/orders/update-import", requireAdmin, (req, res) => {
       if (!targets.length) { notFound++; continue; }
       for (const o of targets) {
         const sets = [], vals = [];
+        if ("master_status" in set) salaryHooks?.onMasterStatusChange(o, String(set.master_status || ""), req.user.name, set.cancel_reason ?? o.cancel_reason);
         for (const f of fields) {
           let v = set[f]; if (f === "profit") v = Number(v) || 0;
           logChange(req.user, "order", o.id, o.id, f, o[f], v);
@@ -856,6 +858,8 @@ app.put("/api/orders/:id", requireAuth, (req, res) => {
   if ("masterStatus" in b && b.masterStatus !== o.master_status && ["Đã Up", "Đã Cancel"].includes(b.masterStatus)) {
     sets.push("finalized_at=?"); vals.push(Date.now());
   }
+  // Đơn tháng đã chốt bị bỏ "Đã Up" → trừ lại hoa hồng ở tháng đang hoạt động (gọi ngay trước khi ghi).
+  if ("masterStatus" in b) salaryHooks?.onMasterStatusChange(o, b.masterStatus, req.user.name, b.cancelReason ?? o.cancel_reason);
   if ("image" in b) sets.push("image_fallback=0");   // ảnh dán tay / xóa ảnh → không còn là ảnh mặc định tạm
   if (sets.length) {
     sets.push("updated_at=?"); vals.push(Date.now());
@@ -1041,7 +1045,9 @@ app.post("/api/undo", requireAuth, (req, res) => {
   const [col, type] = def;
   const val = type === "n" ? (Number(e.old_value) || 0) : e.old_value;
   if (e.entity === "order") {
-    if (!db.prepare("SELECT 1 FROM orders WHERE id=?").get(e.entity_id)) return res.json({ ok: false, message: "Đơn không còn tồn tại." });
+    const cur = db.prepare("SELECT * FROM orders WHERE id=?").get(e.entity_id);
+    if (!cur) return res.json({ ok: false, message: "Đơn không còn tồn tại." });
+    if (col === "master_status") salaryHooks?.onMasterStatusChange(cur, String(val || ""), req.user.name, cur.cancel_reason);
     db.prepare(`UPDATE orders SET ${col}=?, updated_at=? WHERE id=?`).run(val, Date.now(), e.entity_id);
   } else {
     if (!db.prepare("SELECT 1 FROM purchases WHERE id=?").get(e.entity_id)) return res.json({ ok: false, message: "Thẻ không còn tồn tại." });
@@ -3091,7 +3097,7 @@ function computeLeaderboard(from, to, monthQ) {
 }
 
 // ── Tổng kết lương NV xử lý đơn (Admin) — xem server/salary.js ────────────────
-registerSalaryRoutes(app, { db, getSetting, setSetting, requireAdmin });
+salaryHooks = registerSalaryRoutes(app, { db, getSetting, setSetting, requireAdmin });
 
 // ── Tracking (AfterShip) ──────────────────────────────────────────────────────
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

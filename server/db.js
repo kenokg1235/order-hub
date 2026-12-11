@@ -448,6 +448,24 @@ CREATE TABLE IF NOT EXISTS salary_profiles (
 `);
 // Bữa đêm 50k/ca: số ca mặc định = các đêm T2–T7 trong tháng (trừ đêm Chủ nhật);
 // off_days = ngày nghỉ Admin ghi (vd "5, 12, 20-22") → trừ; extra_days = ca làm thêm → cộng.
+// Đơn của THÁNG ĐÃ CHỐT bị bỏ "Đã Up" (cancel ngược / xóa trạng thái để làm lại) → trừ lại hoa hồng ở tháng đang hoạt động.
+// Lưu ẢNH CHỤP hoa hồng lúc đó: tháng cũ vẫn tính đơn này như cũ (lương đã trả không đổi), tháng mới trừ đúng số đó.
+db.exec(`CREATE TABLE IF NOT EXISTS salary_clawbacks (
+  order_id    TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL,
+  user_name   TEXT DEFAULT '',
+  order_no    TEXT DEFAULT '',
+  store       TEXT DEFAULT '',
+  from_period TEXT NOT NULL,     -- tháng đã tính lương cho đơn
+  to_period   TEXT NOT NULL,     -- tháng bị trừ lại
+  amount      REAL DEFAULT 0,    -- Số tiền (USD) lúc chụp
+  value       REAL DEFAULT 0,    -- giá trị được tính hoa hồng (USD)
+  commission  INTEGER DEFAULT 0, -- hoa hồng đã tính (VND) = số bị trừ
+  new_status  TEXT DEFAULT '',
+  reason      TEXT DEFAULT '',
+  by_name     TEXT DEFAULT '',
+  created_at  INTEGER NOT NULL
+)`);
 ensureColumn("salary_adjustments", "off_days", "TEXT DEFAULT ''");
 ensureColumn("salary_adjustments", "extra_days", "INTEGER DEFAULT 0");
 

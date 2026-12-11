@@ -102,7 +102,12 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
 
     const failSet = new Set((getSetting("failCancelReasons", ["Lỗi xử lý (NV)"]) || []).map((s) => String(s).toLowerCase()));
     const cancels = db.prepare(`SELECT claimed_by, cancel_reason FROM orders
-      WHERE master_status='Đã Cancel' AND period=? AND claimed_by IN (${ph})`).all(month, ...ids);
+      WHERE master_status='Đã Cancel' AND period=? AND claimed_by IN (${ph})
+        AND id NOT IN (SELECT order_id FROM salary_clawbacks WHERE from_period=?)`).all(month, ...ids, month);
+    // Đơn tháng này đã bị cancel ngược SAU khi chốt lương → vẫn tính như cũ ở tháng này (theo ảnh chụp),
+    // phần trừ nằm ở tháng bị trừ (to_period).
+    const clawFrom = db.prepare("SELECT * FROM salary_clawbacks WHERE from_period=?").all(month);
+    const clawTo = db.prepare("SELECT * FROM salary_clawbacks WHERE to_period=? ORDER BY created_at").all(month);
 
     // Sửa "Số tiền" sau lúc chốt (audit) — chỉ cho các đơn trong kỳ.
     const lateEdits = new Map();   // order_id -> [{at, by, old, new}]
@@ -168,6 +173,15 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
         });
       }
     }
+    for (const c of clawFrom) {
+      if (!memberIds.has(c.user_id)) continue;
+      const u = U(c.user_id); u.orders++; u.amount += c.amount; u.value += c.value; u.commission += c.commission;
+    }
+    const clawBy = {};
+    for (const c of clawTo) (clawBy[c.user_id] || (clawBy[c.user_id] = [])).push({
+      orderId: c.order_id, orderNo: c.order_no || c.order_id, store: c.store, fromPeriod: c.from_period,
+      amount: c.amount, value: c.value, commission: c.commission, newStatus: c.new_status, reason: c.reason, by: c.by_name, at: c.created_at });
+    for (const id of Object.keys(clawBy)) if (memberIds.has(id)) U(id);
     for (const c of cancels) {
       const u = U(c.claimed_by); u.cancels++;
       if (c.cancel_reason && failSet.has(String(c.cancel_reason).toLowerCase())) u.failCancels++;
@@ -193,6 +207,8 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
         const noNight = a.no_night != null ? !!a.no_night : (perOrder || u.orders === 0);
         const night = noNight ? 0 : pol.night;
         const deduct = Number(a.deduct) || 0, extra = Number(a.extra) || 0;
+        const clawList = clawBy[m.id] || [];
+        const clawback = clawList.reduce((s, c) => s + (c.commission || 0), 0);   // trừ hoa hồng đơn tháng trước bị cancel ngược
         // Bữa đêm: số ca = đêm T2–T7 của tháng − ngày nghỉ + ca làm thêm. NV không có đơn & chưa nhập gì → 0.
         const off = parseOffDays(a.off_days, month);
         const extraDays = Math.max(0, Number(a.extra_days) || 0);
@@ -208,8 +224,8 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
           commission: Math.round(u.commission), base, volume, night, noNight, deduct, extra, note: a.note || "",
           offDaysText: a.off_days || "", offDays: off.counted, offSundays: off.sundays, offBad: off.bad,
           extraDays, mealDays, meal,
-          flagged: u.flagged, pending: u.pending,
-          total: Math.round(base + u.commission + volume + night + meal + extra - deduct),
+          flagged: u.flagged, pending: u.pending, clawback, clawList,
+          total: Math.round(base + u.commission + volume + night + meal + extra - deduct - clawback),
         };
       })
       .sort((a, b) => (a.rank || 1e9) - (b.rank || 1e9) || a.name.localeCompare(b.name));
@@ -219,7 +235,7 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
     return {
       month, workNights: nights, payModes: PAY_MODES, policy: { ...pol, tiers: pol.tiers.map(([w, r]) => [w === Infinity ? null : w, r]) }, flagLabels: FLAG_LABELS,
       rows, flaggedOrders,
-      totals: { orders: sum("orders"), commission: sum("commission"), meal: sum("meal"), total: sum("total"), pending: sum("pending"), flagged: sum("flagged") },
+      totals: { orders: sum("orders"), commission: sum("commission"), meal: sum("meal"), clawback: sum("clawback"), total: sum("total"), pending: sum("pending"), flagged: sum("flagged") },
     };
   }
 
@@ -295,5 +311,51 @@ export function registerSalaryRoutes(app, { db, getSetting, setSetting, requireA
     res.json({ ok: true, capRatio: r });
   });
 
-  return { compute };
+  // ── Đơn cancel ngược: gọi TRƯỚC khi đổi master_status của đơn ──
+  // Đơn thuộc tháng ĐÃ CHỐT (period < tháng đang hoạt động) đang "Đã Up" mà bị đổi sang trạng thái khác
+  // → chụp lại hoa hồng đã tính (đúng như bảng lương tháng đó) và trừ ở tháng đang hoạt động.
+  // Đổi lại "Đã Up" khi đơn vẫn ở tháng cũ (bấm nhầm) → bỏ khoản trừ.
+  const oneOrder = db.prepare(`SELECT o.id, o.order_no, o.store, o.claimed_by, o.profit, o.finalized_at, o.period,
+      COALESCE(SUM(p.amount),0) AS amount, COALESCE(SUM(CASE WHEN p.amount>0 THEN 1 ELSE 0 END),0) AS rows_n,
+      COALESCE(MAX(p.created_at),0) AS last_row_at
+    FROM orders o LEFT JOIN purchases p ON p.order_id=o.id WHERE o.id=? GROUP BY o.id`);
+  function orderPaySnapshot(orderId) {
+    const o = oneOrder.get(orderId); if (!o) return null;
+    const pol = policy();
+    const amount = r2(o.amount), profit = Number(o.profit) || 0;
+    const cap = profit > 0 ? r2(profit * pol.capRatio) : 0;
+    const lateEdit = !!db.prepare("SELECT 1 FROM audit_log WHERE entity='purchase' AND field='amount' AND COALESCE(undone,0)=0 AND order_id=? AND created_at>? LIMIT 1").get(o.id, o.finalized_at || 9e15)
+      || (o.finalized_at && o.last_row_at > o.finalized_at);
+    const flagged = amount <= 0 || profit <= 0 || amount > cap || o.rows_n > 1 || lateEdit;
+    let rv = db.prepare("SELECT * FROM salary_reviews WHERE order_id=?").get(o.id);
+    if (rv && Math.abs((rv.amount_at || 0) - amount) > 0.005) rv = null;
+    const capped = Math.min(amount, cap);
+    let value = rv ? (rv.decision === "approve" ? amount : rv.decision === "custom" ? Math.max(0, Number(rv.value) || 0) : capped) : (flagged ? capped : amount);
+    value = r2(value);
+    const perOrder = (db.prepare("SELECT mode FROM salary_profiles WHERE user_id=?").get(o.claimed_by) || {}).mode === "perOrder";
+    const commission = amount <= 0 && rv?.decision !== "custom" ? 0 : (perOrder ? perOrderPay(value) : commissionFor(value));
+    return { o, amount, value, commission };
+  }
+  function onMasterStatusChange(order, newStatus, byName, reason = "") {
+    try {
+      if (!order || newStatus === order.master_status) return;
+      const active = getSetting("activeMonth", "");
+      const existing = db.prepare("SELECT * FROM salary_clawbacks WHERE order_id=?").get(order.id);
+      if (newStatus === "Đã Up") {
+        // Bấm nhầm rồi trả lại Đã Up ở đúng tháng cũ → bỏ khoản trừ.
+        if (existing && order.period === existing.from_period) db.prepare("DELETE FROM salary_clawbacks WHERE order_id=?").run(order.id);
+        return;
+      }
+      if (order.master_status !== "Đã Up" || existing) return;
+      if (!active || !order.period || order.period >= active) return;            // chỉ đơn của tháng đã chốt
+      if (!order.claimed_by || !db.prepare("SELECT 1 FROM users WHERE id=? AND role='Member'").get(order.claimed_by)) return;
+      const snap = orderPaySnapshot(order.id); if (!snap) return;
+      const u = db.prepare("SELECT name FROM users WHERE id=?").get(order.claimed_by) || {};
+      db.prepare(`INSERT INTO salary_clawbacks (order_id,user_id,user_name,order_no,store,from_period,to_period,amount,value,commission,new_status,reason,by_name,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(order.id, order.claimed_by, u.name || "", order.order_no || order.id, order.store || "",
+        order.period, active, snap.amount, snap.value, snap.commission, String(newStatus || ""), String(reason || ""), byName || "", Date.now());
+    } catch (e) { console.error("salary clawback", e); }
+  }
+
+  return { compute, onMasterStatusChange };
 }

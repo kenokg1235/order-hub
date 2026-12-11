@@ -63,9 +63,9 @@ export default function Salary() {
   function exportCsv() {
     if (!data) return;
     const head = ["Hạng", "Nhân viên", "Cách tính", "Đơn TC", "Đơn cancel lỗi NV", "Fail rate %", "Giá trị TB (USD)", "Hoa hồng", "Lương cứng",
-      "Thưởng sản lượng", "Phụ cấp đêm", "Số ca bữa đêm", "Ngày nghỉ", "Ca làm thêm", "Bữa đêm", "Cộng thêm", "Khấu trừ", "TỔNG", "Đơn chờ review", "Ghi chú"];
+      "Thưởng sản lượng", "Phụ cấp đêm", "Số ca bữa đêm", "Ngày nghỉ", "Ca làm thêm", "Bữa đêm", "Cộng thêm", "Khấu trừ", "Trừ đơn cancel tháng trước", "Đơn bị trừ", "TỔNG", "Đơn chờ review", "Ghi chú"];
     const lines = [head, ...data.rows.map((r) => [r.rank || "", r.name, data.payModes?.[r.payMode] || "", r.orders, r.failCancels, r.failRate, r.avgValue, r.commission, r.base,
-      r.volume, r.night, r.mealDays, r.offDays.join(" "), r.extraDays, r.meal, r.extra, r.deduct, r.total, r.pending, r.note])];
+      r.volume, r.night, r.mealDays, r.offDays.join(" "), r.extraDays, r.meal, r.extra, r.deduct, r.clawback || 0, (r.clawList || []).map((c) => `${c.orderNo} (T${c.fromPeriod.slice(5)}/${c.fromPeriod.slice(0, 4)})`).join(" "), r.total, r.pending, r.note])];
     const csv = "﻿" + lines.map((l) => l.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
@@ -120,7 +120,8 @@ export default function Salary() {
                 <th>Hạng</th><th>Nhân viên</th><th>Đơn TC</th><th>Fail rate</th><th>Giá trị TB</th>
                 <th>Hoa hồng</th><th>Lương cứng</th><th>Thưởng SL</th><th title="Bỏ tick nếu NV không làm đủ ngày">Phụ cấp đêm</th>
                 <th title={`Số ca = ${data.workNights} đêm T2–T7 của tháng − ngày nghỉ + ca làm thêm`}>Bữa đêm ({vnd(data.policy.meal).replace(" đ", "")}/ca)</th>
-                <th title="Thưởng xếp hạng & khoản cộng khác — Admin tự nhập">Cộng thêm</th><th>Khấu trừ</th><th>Ghi chú</th><th style={{ textAlign: "right" }}>TỔNG</th>
+                <th title="Thưởng xếp hạng & khoản cộng khác — Admin tự nhập">Cộng thêm</th><th>Khấu trừ</th>
+                <th title="Đơn của tháng đã chốt lương bị bỏ 'Đã Up' (cancel ngược / xóa trạng thái) → trừ lại đúng hoa hồng đã tính">Trừ đơn cancel</th><th>Ghi chú</th><th style={{ textAlign: "right" }}>TỔNG</th>
               </tr></thead>
               <tbody>
                 {data.rows.map((r) => (
@@ -173,16 +174,31 @@ export default function Salary() {
                     </td>}
                     <td><MoneyCell value={r.extra} disabled={busy} onSave={(v) => adjust(r.id, { extra: v })} /></td>
                     <td><MoneyCell value={r.deduct} disabled={busy} onSave={(v) => adjust(r.id, { deduct: v })} negative /></td>
+                    <td style={{ minWidth: 150 }}>
+                      {r.clawback > 0 || (r.clawList || []).length ? (
+                        <details>
+                          <summary style={{ cursor: "pointer", color: "var(--red)", fontWeight: 700, whiteSpace: "nowrap" }}>−{vnd(r.clawback)} · {r.clawList.length} đơn</summary>
+                          <div style={{ fontSize: 11, marginTop: 4 }}>
+                            {r.clawList.map((c) => (
+                              <div key={c.orderId} title={`Đổi sang "${c.newStatus || "trống"}"${c.reason ? " — " + c.reason : ""} bởi ${c.by || "?"} lúc ${new Date(c.at).toLocaleString("vi")}`} style={{ whiteSpace: "nowrap" }}>
+                                <b>{c.orderNo}</b> <span className="muted">T{c.fromPeriod.slice(5)}/{c.fromPeriod.slice(0, 4)} · {usd(c.value)}</span> −{vnd(c.commission)}
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      ) : <span className="muted">—</span>}
+                    </td>
                     <td><TextCell value={r.note} disabled={busy} onSave={(v) => adjust(r.id, { note: v })} /></td>
                     <td style={{ textAlign: "right", fontWeight: 700, whiteSpace: "nowrap" }}>{vnd(r.total)}</td>
                   </tr>
                 ))}
-                {data.rows.length === 0 && <tr><td colSpan={14} className="muted" style={{ textAlign: "center", padding: 20 }}>Không có nhân viên xử lý đơn nào.</td></tr>}
+                {data.rows.length === 0 && <tr><td colSpan={15} className="muted" style={{ textAlign: "center", padding: 20 }}>Không có nhân viên xử lý đơn nào.</td></tr>}
               </tbody>
               {data.rows.length > 0 && (
                 <tfoot><tr style={{ fontWeight: 700 }}>
                   <td colSpan={2}>Tổng</td><td>{data.totals.orders}</td><td colSpan={2} />
-                  <td>{vnd(data.totals.commission)}</td><td colSpan={3} /><td>{vnd(data.totals.meal)}</td><td colSpan={3} />
+                  <td>{vnd(data.totals.commission)}</td><td colSpan={3} /><td>{vnd(data.totals.meal)}</td><td colSpan={2} />
+                  <td style={{ color: data.totals.clawback ? "var(--red)" : undefined }}>{data.totals.clawback ? "−" + vnd(data.totals.clawback) : ""}</td><td />
                   <td style={{ textAlign: "right" }}>{vnd(data.totals.total)}</td>
                 </tr></tfoot>
               )}
@@ -194,6 +210,8 @@ export default function Salary() {
             Bữa đêm: tháng này có <b>{data.workNights} ca</b> (đêm T2–T7, không tính đêm Chủ nhật) × {vnd(data.policy.meal)}; bấm 📅 tick ngày nghỉ trên lịch để trừ, ô "+ca" để cộng ca làm thêm.
             <br /><b>Tính theo đơn</b> (chọn dưới tên NV): chỉ tính tiền theo giá trị từng đơn — dưới 100$ 50.000đ · 100–199$ 100.000đ · 200–299$ 200.000đ · 300–399$ 300.000đ… (cứ thêm 100$ cộng 100.000đ);
             không lương cứng, thưởng sản lượng, bữa đêm (phụ cấp đêm mặc định bỏ, tick nếu cần).
+            <br /><b>Trừ đơn cancel</b>: đơn của tháng đã chốt lương bị bỏ <b>Đã Up</b> (cancel ngược, hoặc xóa trạng thái để làm lại) → tự trừ đúng hoa hồng đã tính của đơn đó vào tháng đang hoạt động; lương tháng cũ giữ nguyên.
+            Đơn làm lại và Up ở tháng mới thì được tính lương bình thường ở tháng mới. Đổi nhầm rồi trả lại Đã Up (đơn vẫn ở tháng cũ) → khoản trừ tự bỏ.
           </div>
         </>
       )}
