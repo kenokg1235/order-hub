@@ -2139,6 +2139,51 @@ const parseStateZip = (addr) => {
   const m = String(addr || "").match(/,\s*([A-Za-z]{2})\s+(\d{5})(?:-\d{4})?\s*(?:\r?\n|$)/);
   return m ? { state: m[1].toUpperCase(), zip: m[2] } : null;
 };
+// 🧮 THẺ CẦN CHUẨN BỊ theo bang = đơn chưa xử lý × (thẻ/đơn theo lịch sử) − thẻ trống trong kho.
+// Thẻ/đơn của 1 bang = số thẻ đã dùng trên các đơn bang đó ÷ số đơn bang đó đã note "Đã xử lý" trong N ngày gần nhất.
+// Bang ít dữ liệu (< 5 đơn) → dùng tỉ lệ chung của mọi bang.
+app.get("/api/card-stock/prep-stats", requireAuth, (req, res) => {
+  if (!isCardManager(req.user)) return res.status(403).json({ error: "Không có quyền" });
+  const days = Math.min(180, Math.max(7, Number(req.query.days) || 30));
+  const since = Date.now() - days * 86400000;
+  // Lịch sử: đơn đã xử lý + thẻ đã dùng, nhóm theo bang của ĐƠN.
+  const hist = {}; const allOrders = new Set(), allPairs = new Set();
+  for (const r of db.prepare(`SELECT a.order_id AS oid, o.address AS addr, p.card AS card
+      FROM audit_log a JOIN orders o ON o.id=a.order_id LEFT JOIN purchases p ON p.id=a.entity_id
+      WHERE a.entity='purchase' AND a.field='processStatus' AND a.new_value=? AND COALESCE(a.undone,0)=0 AND a.created_at>=?`).all(PROCESSED_STATUS, since)) {
+    const st = (parseStateZip(r.addr) || {}).state; if (!st) continue;
+    const h = hist[st] || (hist[st] = { orders: new Set(), cards: new Set() });
+    h.orders.add(r.oid); allOrders.add(r.oid);
+    if (r.card) { h.cards.add(r.oid + "|" + r.card); allPairs.add(r.oid + "|" + r.card); }   // thẻ dùng cho TỪNG đơn
+  }
+  const globalRatio = allOrders.size ? allPairs.size / allOrders.size : 1;
+  // Đơn chưa xử lý theo bang (giống mục "Đơn chưa xử lý theo bang").
+  const pending = {};
+  for (const o of db.prepare(`SELECT o.address FROM orders o
+      WHERE COALESCE(o.master_status,'') NOT IN ('Đã Up','Đã Cancel')
+        AND NOT EXISTS (SELECT 1 FROM purchases p WHERE p.order_id=o.id AND COALESCE(p.process_status,'')!='')`).all()) {
+    const st = (parseStateZip(o.address) || {}).state; if (st) pending[st] = (pending[st] || 0) + 1;
+  }
+  // Thẻ trống trong kho theo bang (cả 2 kho; tách số kho auto).
+  const free = {}, freeAuto = {};
+  for (const c of db.prepare("SELECT state_zip, pool FROM card_stock WHERE COALESCE(recipient,'')='' AND card_value!=''").all()) {
+    const st = parseStateZipText(c.state_zip).state; if (!st) continue;
+    free[st] = (free[st] || 0) + 1; if (c.pool === "auto") freeAuto[st] = (freeAuto[st] || 0) + 1;
+  }
+  const states = new Set([...Object.keys(pending), ...Object.keys(free)]);
+  const rows = [...states].map((st) => {
+    const h = hist[st]; const histOrders = h ? h.orders.size : 0, histCards = h ? h.cards.size : 0;
+    const own = histOrders >= 5;
+    const ratio = own ? histCards / histOrders : globalRatio;
+    const need = Math.ceil((pending[st] || 0) * ratio - 1e-9);
+    const have = free[st] || 0;
+    return { state: st, pending: pending[st] || 0, histOrders, histCards, ratio: Math.round(ratio * 100) / 100, ratioSource: own ? "state" : "global",
+      need, free: have, freeAuto: freeAuto[st] || 0, toPrepare: Math.max(0, need - have) };
+  }).sort((a, b) => b.toPrepare - a.toPrepare || b.need - a.need || a.state.localeCompare(b.state));
+  res.json({ days, globalRatio: Math.round(globalRatio * 100) / 100, histOrders: allOrders.size,
+    totalToPrepare: rows.reduce((a, r) => a + r.toPrepare, 0), totalPending: rows.reduce((a, r) => a + r.pending, 0), rows });
+});
+
 app.get("/api/card-stock/state-stats", requireAuth, (req, res) => {
   if (!isCardManager(req.user)) return res.status(403).json({ error: "Không có quyền" });
   const orders = db.prepare(`SELECT o.id, o.address FROM orders o

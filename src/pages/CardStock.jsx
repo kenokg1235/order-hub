@@ -188,6 +188,8 @@ export default function CardStock({ currentUser }) {
         </>)}
       </div>
 
+      <PrepStats stockRev={stock.length + "|" + stock.filter((s) => s.stateZip).length + "|" + assigned} />
+
       <CardStateStats stock={stock} />
 
       <StateStats stockRev={stock.length + "|" + stock.filter((s) => s.stateZip).length + "|" + assigned} />
@@ -491,6 +493,80 @@ function CardStateStats({ stock }) {
           </table>
         </div>
       )}
+    </div>
+  );
+}
+
+// 🧮 Thẻ cần chuẩn bị theo bang: dựa vào đơn chưa xử lý + tỉ lệ thẻ/đơn đã dùng thực tế + thẻ trống trong kho.
+function PrepStats({ stockRev }) {
+  const [days, setDaysState] = useState(() => { try { return Number(localStorage.getItem("cs.prepDays")) || 30; } catch { return 30; } });
+  const setDays = (v) => { setDaysState(v); try { localStorage.setItem("cs.prepDays", String(v)); } catch {} };
+  const [open, setOpen] = useState(() => { try { return localStorage.getItem("cs.prepOpen") !== "0"; } catch { return true; } });
+  const toggleOpen = () => setOpen((v) => { try { localStorage.setItem("cs.prepOpen", v ? "0" : "1"); } catch {} return !v; });
+  const [showAll, setShowAll] = useState(false);
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState("");
+  async function load() { try { setData(await api.get("/api/card-stock/prep-stats?days=" + days)); setErr(""); } catch (e) { setErr(e.message); } }
+  useEffect(() => { if (open) load(); }, [open, days, stockRev]);
+  useEffect(() => { if (!open) return; const t = setInterval(() => { if (!document.hidden) load(); }, 60000); return () => clearInterval(t); }, [open, days]);
+  const rows = (data?.rows || []).filter((r) => showAll || r.toPrepare > 0);
+  return (
+    <div className="card" style={{ padding: 0, overflow: "hidden", marginBottom: 16, borderColor: data?.totalToPrepare ? "#f59e0b" : undefined }}>
+      <div style={{ padding: "12px 16px", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", borderBottom: open ? "1px solid var(--border)" : "none" }}>
+        <b style={{ cursor: "pointer" }} onClick={toggleOpen}>{open ? "▾" : "▸"} 🧮 Thẻ cần chuẩn bị</b>
+        {data && (data.totalToPrepare > 0
+          ? <Badge color="amber">Cần thêm {data.totalToPrepare} thẻ · {data.rows.filter((r) => r.toPrepare > 0).length} bang</Badge>
+          : <Badge color="green">Kho đã đủ thẻ</Badge>)}
+        <div style={{ flex: 1 }} />
+        {open && <>
+          <span className="muted" style={{ fontSize: 13 }}>Dựa trên</span>
+          <select className="input" style={{ width: "auto", padding: "3px 6px" }} value={days} onChange={(e) => setDays(Number(e.target.value))}>
+            {[7, 14, 30, 60, 90].map((d) => <option key={d} value={d}>{d} ngày</option>)}
+          </select>
+          <label className="row" style={{ gap: 4, fontSize: 13, cursor: "pointer" }}>
+            <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> Hiện cả bang đã đủ
+          </label>
+          <Button sm onClick={load} title="Tải lại">⟳</Button>
+        </>}
+      </div>
+      {open && (<>
+        <div className="muted" style={{ fontSize: 12, padding: "8px 16px 0" }}>
+          <b>Cần chuẩn bị</b> = Đơn chưa xử lý × Thẻ/đơn − Thẻ trống trong kho (cả 2 kho). <b>Thẻ/đơn</b> = số thẻ đã dùng ÷ số đơn đã xử lý của bang đó trong {days} ngày qua
+          {data ? <> ({data.histOrders} đơn); bang ít dữ liệu dùng tỉ lệ chung <b>{data.globalRatio}</b> thẻ/đơn</> : ""}.
+        </div>
+        {err && <div style={{ color: "var(--red)", padding: "8px 16px" }}>{err}</div>}
+        {!data && !err && <div className="muted" style={{ padding: 16 }}>Đang tải…</div>}
+        {data && (
+          <div style={{ maxHeight: 420, overflowY: "auto", padding: "8px 0" }}>
+            <table className="tbl" style={{ width: "100%" }}>
+              <thead><tr>
+                <th style={{ textAlign: "left" }}>Bang</th>
+                <th style={{ textAlign: "right" }} title="Số thẻ tối thiểu cần chuẩn bị thêm">🧮 Cần chuẩn bị</th>
+                <th style={{ textAlign: "right" }}>Đơn chưa xử lý</th>
+                <th style={{ textAlign: "right" }} title="Thẻ trung bình cho 1 đơn (theo lịch sử)">Thẻ/đơn</th>
+                <th style={{ textAlign: "right" }} title="Đơn chưa xử lý × Thẻ/đơn (làm tròn lên)">Thẻ cần</th>
+                <th style={{ textAlign: "right" }} title="Thẻ chưa giao trong kho (trong ngoặc: số ở Kho auto cấp)">Thẻ trống</th>
+              </tr></thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.state}>
+                    <td style={{ fontWeight: 700 }}>{r.state}</td>
+                    <td style={{ textAlign: "right" }}>{r.toPrepare > 0 ? <span className="badge amber" style={{ fontWeight: 800, fontSize: 14 }}>{r.toPrepare}</span> : <span className="badge green">đủ</span>}</td>
+                    <td style={{ textAlign: "right" }}>{r.pending || <span className="muted">—</span>}</td>
+                    <td style={{ textAlign: "right" }} title={r.ratioSource === "state" ? `${r.histCards} thẻ / ${r.histOrders} đơn` : "Ít dữ liệu — dùng tỉ lệ chung"}>
+                      {r.ratio}{r.ratioSource === "global" && <span className="muted" style={{ fontSize: 11 }}> *</span>}
+                    </td>
+                    <td style={{ textAlign: "right" }}>{r.need}</td>
+                    <td style={{ textAlign: "right" }}>{r.free}{r.freeAuto ? <span className="muted" style={{ fontSize: 11 }}> ({r.freeAuto} auto)</span> : ""}</td>
+                  </tr>
+                ))}
+                {rows.length === 0 && <tr><td colSpan={6} className="muted" style={{ textAlign: "center", padding: 16 }}>Kho đã đủ thẻ cho các đơn chưa xử lý 🎉</td></tr>}
+              </tbody>
+            </table>
+            <div className="muted" style={{ fontSize: 11, padding: "4px 16px 0" }}>* bang có dưới 5 đơn đã xử lý trong {days} ngày → dùng tỉ lệ chung.</div>
+          </div>
+        )}
+      </>)}
     </div>
   );
 }
