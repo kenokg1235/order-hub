@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
 import { Button, Badge } from "../ui.jsx";
 import { useCardDecrypt } from "../useLanKey.js";
-import StateZipInput, { stateZipText } from "../StateZipInput.jsx";
-import { readStateZip } from "../../server/us-states.js";
+import StateZipInput from "../StateZipInput.jsx";
+import { readStateZip, stateZipText } from "../../server/us-states.js";
 
 // Bang + Zip + Note của 1 yêu cầu đã gửi. Chỉ lưu khi bấm Lưu (đổi bang rồi mới đổi zip → tránh tự cấp nhầm giữa chừng).
 function RequestFields({ r, onSave }) {
@@ -18,7 +18,7 @@ function RequestFields({ r, onSave }) {
   const szDirty = p.error ? sz.trim() !== saved : stateZipText(p) !== saved;
   const noteDirty = note.trim() !== (r.reqNote || "");
   // Yêu cầu cũ viết chữ tự do ("Georgia ko tien") → vẫn hiện nguyên văn.
-  const isOldText = r.content && r.content.trim().toUpperCase() !== saved;
+  const isOldText = r.content && r.content.trim().toLowerCase() !== saved.toLowerCase();
   async function save() {
     if (!szDirty && !noteDirty) return;
     const e = szDirty ? p.error : "";

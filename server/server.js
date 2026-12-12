@@ -26,7 +26,7 @@ import {
   publicUser, requireAuth, requireAdmin, allowedStores,
 } from "./auth.js";
 import { registerSalaryRoutes } from "./salary.js";
-import { US_STATES, stateFromZip, readStateZip } from "./us-states.js";
+import { US_STATES, stateFromZip, readStateZip, stateZipText, expandStateZip } from "./us-states.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1770,7 +1770,7 @@ const cardCode = (seq) => "MT-" + String(seq || 0).padStart(4, "0");   // human-
 function cardOut(r) {
   return {
     id: r.id, seq: r.seq, code: cardCode(r.seq), requesterId: r.requester_id, requesterName: r.requester_name,
-    content: r.content, card: r.card_value, status: r.status, period: r.period || "", adminNote: r.admin_note || "",
+    content: expandStateZip(r.content), card: r.card_value, status: r.status, period: r.period || "", adminNote: r.admin_note || "",
     reqNote: r.req_note || "", parsed: parseStateZipText(r.content),
     createdAt: r.created_at, updatedAt: r.updated_at,
   };
@@ -1899,11 +1899,11 @@ app.get("/api/card-values", requireAuth, blockLister, (req, res) => {
   res.json({ cards: db.prepare("SELECT DISTINCT card_value FROM card_requests WHERE card_value!=''").all().map((r) => r.card_value) });
 });
 
-// Yêu cầu thẻ theo form Bang + Zip của Mỹ → content chuẩn "TX 78253". Bắt buộc đủ cả bang lẫn zip.
+// Yêu cầu thẻ theo form Bang + Zip của Mỹ → content chuẩn "Texas 78253". Bắt buộc đủ cả bang lẫn zip.
 // Trang cũ chưa tải lại gửi chữ tự do (content) → cũng phải đúng form.
 function requestContent(b) {
   const { state, zip, error } = readStateZip("state" in b ? `${b.state || ""} ${b.zip || ""}` : b.content);
-  return error ? { error } : { content: `${state} ${zip}` };
+  return error ? { error } : { content: stateZipText({ state, zip }) };
 }
 const cleanReqNote = (v) => String(v || "").trim().slice(0, 500);
 
@@ -2310,7 +2310,7 @@ app.get("/api/team-card-stats", requireAuth, (req, res) => {
   if (month && month !== "all") { const firstM = cardFirstMonths(); rows = rows.filter((r) => (firstM[r.card_value] || ymOf(r.created_at)) === month); }
   const statsMap = cardStatsMapCached();   // dùng cache 8s (tránh N+1 & gộp poll)
   const items = rows.map((r) => ({
-    id: r.id, code: cardCode(r.seq), content: r.content, reqNote: r.req_note || "", requesterName: r.requester_name, status: r.status,
+    id: r.id, code: cardCode(r.seq), content: expandStateZip(r.content), reqNote: r.req_note || "", requesterName: r.requester_name, status: r.status,
     hasCard: !!r.card_value, stats: statsFromMap(statsMap, r.card_value),   // stats computed server-side; card value NOT sent
   }));
   res.json({ items });

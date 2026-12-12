@@ -21,6 +21,15 @@ export function stateFromZip(zip) {
   return hit ? hit[2] : "";
 }
 
+// Tên bang đầy đủ: "AL" → "Alabama", "DC" → "District of Columbia".
+export const stateName = (code) => (US_STATES[code] || "").replace(/\b[a-z]/g, (c) => c.toUpperCase()).replace(" Of ", " of ");
+export const stateZipText = ({ state, zip }) => [stateName(state), zip].filter(Boolean).join(" ");
+// Yêu cầu đã lưu dạng tắt "AL 36571" → hiện "Alabama 36571"; nội dung khác giữ nguyên.
+export function expandStateZip(text) {
+  const m = String(text || "").trim().match(/^([A-Za-z]{2}) (\d{5})$/), code = m && m[1].toUpperCase();
+  return m && Object.hasOwn(US_STATES, code) ? stateZipText({ state: code, zip: m[2] }) : text;
+}
+
 // Đọc CHẶT ô Bang + Zip: chỉ nhận đúng form (mã 2 chữ hoặc tên bang + zip 5 số), có chữ thừa → báo lỗi.
 // BẮT BUỘC đủ cả bang lẫn zip. Zip+4 (78253-1234) → lấy 5 số đầu.
 export function readStateZip(text) {
