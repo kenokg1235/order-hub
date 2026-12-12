@@ -26,7 +26,7 @@ export default function CardStats() {
   const money = (n) => "$" + (Math.round((n || 0) * 100) / 100).toLocaleString("en-US");
   const filtered = useMemo(() => items.filter((r) => {
     const s = q.trim().toLowerCase();
-    return !s || [r.content, r.requesterName, r.status].some((v) => String(v || "").toLowerCase().includes(s));
+    return !s || [r.content, r.reqNote, r.requesterName, r.status].some((v) => String(v || "").toLowerCase().includes(s));
   }), [items, q]);
   const totalProfit = items.reduce((s, r) => s + (r.stats?.profit || 0), 0);
   // Phân trang 100 dòng/trang (team nhiều thẻ sẽ không render hết cùng lúc).
@@ -71,7 +71,7 @@ export default function CardStats() {
               <tr key={r.id}>
                 <td style={{ fontWeight: 600, whiteSpace: "nowrap" }}>{r.code}</td>
                 <td>{r.hasCard ? <span className="badge" title="Giá trị thẻ ẩn">🔒 ••••</span> : <span className="muted">chưa cấp</span>}</td>
-                <td style={{ maxWidth: 240, whiteSpace: "normal" }}>{r.content || <span className="muted">—</span>}</td>
+                <td style={{ maxWidth: 240, whiteSpace: "normal" }}>{r.content || <span className="muted">—</span>}{r.reqNote && <div className="muted" style={{ fontSize: 12, overflowWrap: "anywhere" }}>📝 {r.reqNote}</div>}</td>
                 <td>{r.requesterName}</td>
                 <td>{r.status || <span className="muted">—</span>}</td>
                 <td style={{ maxWidth: 240, whiteSpace: "normal", fontSize: 12 }}>

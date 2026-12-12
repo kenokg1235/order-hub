@@ -26,6 +26,7 @@ import {
   publicUser, requireAuth, requireAdmin, allowedStores,
 } from "./auth.js";
 import { registerSalaryRoutes } from "./salary.js";
+import { US_STATES, stateFromZip } from "./us-states.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1770,6 +1771,7 @@ function cardOut(r) {
   return {
     id: r.id, seq: r.seq, code: cardCode(r.seq), requesterId: r.requester_id, requesterName: r.requester_name,
     content: r.content, card: r.card_value, status: r.status, period: r.period || "", adminNote: r.admin_note || "",
+    reqNote: r.req_note || "", parsed: parseStateZipText(r.content),
     createdAt: r.created_at, updatedAt: r.updated_at,
   };
 }
@@ -1897,18 +1899,33 @@ app.get("/api/card-values", requireAuth, blockLister, (req, res) => {
   res.json({ cards: db.prepare("SELECT DISTINCT card_value FROM card_requests WHERE card_value!=''").all().map((r) => r.card_value) });
 });
 
+// Yêu cầu thẻ theo form Bang + Zip của Mỹ → content chuẩn "TX 78253" (zip được để trống → "TX").
+function requestContent(b) {
+  const state = String(b.state || "").trim().toUpperCase(), zip = String(b.zip || "").trim();
+  if (!Object.hasOwn(US_STATES, state)) return { error: "Hãy chọn Bang." };
+  if (zip && !/^\d{5}$/.test(zip)) return { error: "Zip code phải đủ 5 số." };
+  return { content: zip ? `${state} ${zip}` : state };
+}
+const cleanReqNote = (v) => String(v || "").trim().slice(0, 500);
+
 // Employee creates a request.
 app.post("/api/card-requests", requireAuth, blockLister, (req, res) => {
+  const b = req.body || {};
+  // Trang cũ chưa tải lại vẫn gửi chữ tự do (content) → nhận nếu đọc được bang.
+  const form = "state" in b ? requestContent(b)
+    : parseStateZipText(b.content).state ? { content: String(b.content).trim() } : { error: "Hãy chọn Bang + Zip code (tải lại trang bằng Ctrl + F5)." };
+  if (form.error) return res.status(400).json({ error: form.error });
+  const reqNote = cleanReqNote(b.note);
   const id = newId("req"), now = Date.now();
   // High-water-mark counter → ID lệnh never reused even after deletions (for reconciliation).
   const high = Math.max(db.prepare("SELECT COALESCE(MAX(seq),0) m FROM card_requests").get().m, getSetting("cardSeqHigh", 0));
   const seq = high + 1;
   setSetting("cardSeqHigh", seq);
-  db.prepare(`INSERT INTO card_requests (id,requester_id,requester_name,content,card_value,status,seq,period,created_at,updated_at)
-              VALUES (?,?,?,?,?,?,?,?,?,?)`)
-    .run(id, req.user.id, req.user.name, String(req.body.content || ""), "", "", seq, getActiveMonth(), now, now);
+  db.prepare(`INSERT INTO card_requests (id,requester_id,requester_name,content,req_note,card_value,status,seq,period,created_at,updated_at)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(id, req.user.id, req.user.name, form.content, reqNote, "", "", seq, getActiveMonth(), now, now);
   _cardReqCache = {};
-  notify(cardManagersForRequester(req.user.id), "card-request", `🎴 Yêu cầu thẻ mới từ ${req.user.name}: ${String(req.body.content || "").slice(0, 80)}`, "", userTeams(req.user.id));
+  notify(cardManagersForRequester(req.user.id), "card-request", `🎴 Yêu cầu thẻ mới từ ${req.user.name}: ${form.content.slice(0, 80)}${reqNote ? ` — ${reqNote.slice(0, 80)}` : ""}`, "", userTeams(req.user.id));
   const auto = runAutoAssign();   // có thẻ kho cùng bang → cấp ngay
   res.json({ request: cardOut(db.prepare("SELECT * FROM card_requests WHERE id=?").get(id)), autoAssigned: auto > 0 && !!db.prepare("SELECT card_value FROM card_requests WHERE id=?").get(id).card_value });
 });
@@ -1933,8 +1950,14 @@ app.put("/api/card-requests/:id", requireAuth, blockLister, (req, res) => {
     if (curIsValid && !newIsValid)
       return res.status(403).json({ error: "Thẻ hợp lệ đã khóa — chỉ đổi trong nhóm hợp lệ (Admin mới đổi khác)." });
   }
+  if ("state" in b) {
+    const form = requestContent(b);
+    if (form.error) return res.status(400).json({ error: form.error });
+    b.content = form.content;
+  }
   const sets = [], vals = [];
   if ("content" in b && (isOwner || u.role === "Admin")) { sets.push("content=?"); vals.push(b.content); }
+  if ("note" in b && (isOwner || u.role === "Admin")) { sets.push("req_note=?"); vals.push(cleanReqNote(b.note)); }
   if ("status" in b && (isOwner || isManager)) { sets.push("status=?"); vals.push(b.status); }
   if ("card" in b && isManager) { sets.push("card_value=?"); vals.push(String(b.card || "").trim()); }
   if ("adminNote" in b && isManager) { sets.push("admin_note=?"); vals.push(String(b.adminNote || "")); }
@@ -1978,27 +2001,6 @@ app.get("/api/sites", requireAuth, (req, res) => {
 
 // ── TỰ CẤP THẺ TỪ KHO theo yêu cầu: BẮT BUỘC cùng bang, ưu tiên zip của thẻ gần zip yêu cầu nhất ──
 // Nội dung yêu cầu là chữ tự do ("Texas 78253", "ny", "Maryland 20715 ko tien", "MI 49093") → đọc bang + zip.
-const US_STATES = { AL:"alabama", AK:"alaska", AZ:"arizona", AR:"arkansas", CA:"california", CO:"colorado", CT:"connecticut",
-  DE:"delaware", DC:"district of columbia", FL:"florida", GA:"georgia", HI:"hawaii", ID:"idaho", IL:"illinois", IN:"indiana",
-  IA:"iowa", KS:"kansas", KY:"kentucky", LA:"louisiana", ME:"maine", MD:"maryland", MA:"massachusetts", MI:"michigan",
-  MN:"minnesota", MS:"mississippi", MO:"missouri", MT:"montana", NE:"nebraska", NV:"nevada", NH:"new hampshire",
-  NJ:"new jersey", NM:"new mexico", NY:"new york", NC:"north carolina", ND:"north dakota", OH:"ohio", OK:"oklahoma",
-  OR:"oregon", PA:"pennsylvania", RI:"rhode island", SC:"south carolina", SD:"south dakota", TN:"tennessee", TX:"texas",
-  UT:"utah", VT:"vermont", VA:"virginia", WA:"washington", WV:"west virginia", WI:"wisconsin", WY:"wyoming" };
-// 3 số đầu zip → bang (USPS). Ngoại lệ đặt TRƯỚC dải lớn: 733 TX (trong dải OK), 201 VA (trong DC), 055 MA (trong VT), 005 NY.
-const ZIP3_RANGES = [[5,5,"NY"],[733,733,"TX"],[885,885,"TX"],[201,201,"VA"],[55,55,"MA"],[569,569,"DC"],
-  [10,27,"MA"],[28,29,"RI"],[30,38,"NH"],[39,49,"ME"],[50,59,"VT"],[60,69,"CT"],[70,89,"NJ"],[100,149,"NY"],[150,196,"PA"],
-  [197,199,"DE"],[200,205,"DC"],[206,219,"MD"],[220,246,"VA"],[247,268,"WV"],[270,289,"NC"],[290,299,"SC"],[300,319,"GA"],
-  [398,399,"GA"],[320,349,"FL"],[350,369,"AL"],[370,385,"TN"],[386,397,"MS"],[400,427,"KY"],[430,459,"OH"],[460,479,"IN"],
-  [480,499,"MI"],[500,528,"IA"],[530,549,"WI"],[550,567,"MN"],[570,577,"SD"],[580,588,"ND"],[590,599,"MT"],[600,629,"IL"],
-  [630,658,"MO"],[660,679,"KS"],[680,693,"NE"],[700,714,"LA"],[716,729,"AR"],[730,749,"OK"],[750,799,"TX"],[800,816,"CO"],
-  [820,831,"WY"],[832,838,"ID"],[840,847,"UT"],[850,865,"AZ"],[870,884,"NM"],[889,898,"NV"],[900,961,"CA"],[967,968,"HI"],
-  [970,979,"OR"],[980,994,"WA"],[995,999,"AK"]];
-function stateFromZip(zip) {
-  const p = Number(String(zip).slice(0, 3));
-  const hit = ZIP3_RANGES.find(([a, b]) => p >= a && p <= b);
-  return hit ? hit[2] : "";
-}
 // Tên dài trước ("west virginia" trước "virginia", "arkansas" trước "kansas").
 const STATE_NAMES = Object.entries(US_STATES).sort((a, b) => b[1].length - a[1].length);
 function parseStateZipText(text) {
@@ -2311,7 +2313,7 @@ app.get("/api/team-card-stats", requireAuth, (req, res) => {
   if (month && month !== "all") { const firstM = cardFirstMonths(); rows = rows.filter((r) => (firstM[r.card_value] || ymOf(r.created_at)) === month); }
   const statsMap = cardStatsMapCached();   // dùng cache 8s (tránh N+1 & gộp poll)
   const items = rows.map((r) => ({
-    id: r.id, code: cardCode(r.seq), content: r.content, requesterName: r.requester_name, status: r.status,
+    id: r.id, code: cardCode(r.seq), content: r.content, reqNote: r.req_note || "", requesterName: r.requester_name, status: r.status,
     hasCard: !!r.card_value, stats: statsFromMap(statsMap, r.card_value),   // stats computed server-side; card value NOT sent
   }));
   res.json({ items });

@@ -70,6 +70,7 @@ export default function Cards({ currentUser }) {
     if (!txt(r.code, cf.code)) return false;
     if (!txt(cardText(r.card), cf.card)) return false;   // lọc theo SỐ THẬT (đã giải mã) — chạy khi ở LAN
     if (!txt(r.content, cf.content)) return false;
+    if (!txt(r.reqNote, cf.reqNote)) return false;
     if (!txt(r.requesterName, cf.requesterName)) return false;
     if (!txt(r.adminNote, cf.adminNote)) return false;
     if (!txt((r.stats?.orders || []).join(", "), cf.orders)) return false;
@@ -173,10 +174,10 @@ export default function Cards({ currentUser }) {
       <Bar />
 
       <div className="card" style={{ padding: 0, overflowX: "auto" }}>
-        <table className="tbl" style={{ minWidth: 1180 }}>
+        <table className="tbl" style={{ minWidth: 1320 }}>
           <thead>
             <tr>
-              <th>ID lệnh</th><th>Thẻ</th><th>Yêu cầu</th><th>NV yêu cầu</th><th>Trạng thái</th>
+              <th>ID lệnh</th><th>Thẻ</th><th>Yêu cầu</th><th>📝 Note (NV)</th><th>NV yêu cầu</th><th>Trạng thái</th>
               <th>📝 Note (Admin)</th><th>Đơn đã xử lý (ID Order)</th><th>Thống kê</th>
             </tr>
             {/* Lọc theo TỪNG CỘT */}
@@ -184,6 +185,7 @@ export default function Cards({ currentUser }) {
               <td>{fText("code", 80)}</td>
               <td>{fText("card", 120)}</td>
               <td>{fText("content", 130)}</td>
+              <td>{fText("reqNote", 130)}</td>
               <td>{fText("requesterName", 90)}</td>
               <td>
                 <select className="input" style={{ padding: "3px 5px", fontSize: 12, minWidth: 110 }}
@@ -213,6 +215,7 @@ export default function Cards({ currentUser }) {
                   </div>
                 </td>
                 <td style={{ maxWidth: 260, whiteSpace: "normal" }}>{r.content || <span className="muted">—</span>}</td>
+                <td style={{ maxWidth: 220, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{r.reqNote || <span className="muted">—</span>}</td>
                 <td>{r.requesterName}</td>
                 <td>
                   <select className="input" style={{ padding: "5px 8px", minWidth: 120 }} value={r.status}
@@ -250,7 +253,7 @@ export default function Cards({ currentUser }) {
               </tr>
             ))}
             {filtered.length === 0 && (
-              <tr><td colSpan={8} style={{ textAlign: "center", padding: 30 }} className="muted">
+              <tr><td colSpan={9} style={{ textAlign: "center", padding: 30 }} className="muted">
                 {reqs.length ? "Không khớp bộ lọc." : "Chưa có yêu cầu thẻ nào. Nhân viên tạo yêu cầu ở trang “Yêu cầu thẻ”."}
               </td></tr>
             )}

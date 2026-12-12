@@ -2,6 +2,55 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
 import { Button, Badge } from "../ui.jsx";
 import { useCardDecrypt } from "../useLanKey.js";
+import StateZipInput, { stateZipError } from "../StateZipInput.jsx";
+
+const EMPTY_SZ = { state: "", zip: "" };
+
+// Bang + Zip + Note của 1 yêu cầu đã gửi. Chỉ lưu khi bấm Lưu (đổi bang rồi mới đổi zip → tránh tự cấp nhầm giữa chừng).
+function RequestFields({ r, onSave }) {
+  const saved = { state: r.parsed?.state || "", zip: r.parsed?.zip || "" };
+  const [sz, setSz] = useState(saved);
+  const [note, setNote] = useState(r.reqNote || "");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const reset = () => { setSz(saved); setNote(r.reqNote || ""); setError(""); };
+  useEffect(reset, [r.content, r.reqNote]);
+  const szDirty = sz.state !== saved.state || sz.zip !== saved.zip;
+  const noteDirty = note.trim() !== (r.reqNote || "");
+  // Yêu cầu cũ viết chữ tự do ("Georgia ko tien") → vẫn hiện nguyên văn.
+  const isOldText = r.content && r.content.trim().toUpperCase() !== [saved.state, saved.zip].filter(Boolean).join(" ");
+  async function save() {
+    const e = szDirty ? stateZipError(sz) : "";
+    setError(e);
+    if (e || busy) return;
+    setBusy(true);
+    await onSave({ ...(szDirty ? sz : {}), ...(noteDirty ? { note: note.trim() } : {}) });
+    setBusy(false);
+  }
+  return (
+    <div style={{ marginBottom: 10 }}>
+      <div className="row" style={{ gap: 16, flexWrap: "wrap", alignItems: "flex-start" }}>
+        <div>
+          <label className="label">Bang + Zip code</label>
+          <StateZipInput value={sz} onChange={setSz} onEnter={save} />
+        </div>
+        <div style={{ flex: "1 1 220px" }}>
+          <label className="label">Note</label>
+          <textarea className="input" rows={1} maxLength={500} value={note} placeholder="Yêu cầu thêm (nếu có)…"
+            onChange={(e) => setNote(e.target.value)} style={{ resize: "vertical" }} />
+        </div>
+      </div>
+      {isOldText && <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Nội dung gốc: {r.content}</div>}
+      {error && <div style={{ color: "var(--red)", fontSize: 12, marginTop: 4 }}>{error}</div>}
+      {(szDirty || noteDirty) && (
+        <div className="row" style={{ gap: 6, marginTop: 6 }}>
+          <Button sm variant="primary" onClick={save} disabled={busy}>Lưu</Button>
+          <Button sm onClick={reset} disabled={busy}>Hủy</Button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 // Sheet Yêu cầu thẻ — each employee sees only their own requests + the card issued back.
 export default function Requests({ currentUser }) {
@@ -17,7 +66,9 @@ export default function Requests({ currentUser }) {
   const [errorStatuses, setErrorStatuses] = useState([]); // thẻ lỗi
   const isLocked = (st) => !isAdmin && lockStatuses.map((s) => s.toLowerCase()).includes(String(st || "").toLowerCase());
   const otherStatuses = cardStatuses.filter((s) => ![...lockStatuses, ...errorStatuses].map((x) => x.toLowerCase()).includes(s.toLowerCase()));
-  const [newContent, setNewContent] = useState("");
+  const [newSz, setNewSz] = useState(EMPTY_SZ);
+  const [newNote, setNewNote] = useState("");
+  const [sending, setSending] = useState(false);
   const [copied, setCopied] = useState("");
   const [err, setErr] = useState("");
 
@@ -74,12 +125,17 @@ export default function Requests({ currentUser }) {
   const paged = reqs.slice((page - 1) * PER_PAGE, page * PER_PAGE);
 
   async function create() {
-    if (!newContent.trim()) return;
+    if (sending) return;
+    const e = stateZipError(newSz);
+    setErr(e);
+    if (e) return;
+    setSending(true);
     try {
-      const r = await api.post("/api/card-requests", { content: newContent.trim() }); setNewContent(""); load();
+      const r = await api.post("/api/card-requests", { ...newSz, note: newNote.trim() }); setNewSz(EMPTY_SZ); setNewNote(""); load();
       if (r.autoAssigned) { setErr("✓ Đã tự cấp thẻ từ kho (cùng bang) cho yêu cầu này."); setTimeout(() => setErr(""), 4000); }
     }
     catch (e) { setErr(e.message); }
+    finally { setSending(false); }
   }
   async function update(id, body) {
     try { const { request } = await api.put(`/api/card-requests/${id}`, body); setReqs((p) => p.map((r) => r.id === id ? request : r)); }
@@ -121,9 +177,18 @@ export default function Requests({ currentUser }) {
 
       <div className="card" style={{ marginBottom: 16 }}>
         <label className="label">Tạo yêu cầu mới</label>
-        <textarea className="input" rows={2} value={newContent} placeholder="Mô tả thẻ bạn cần (tự do)…"
-          onChange={(e) => setNewContent(e.target.value)} style={{ resize: "vertical", marginBottom: 8 }} />
-        <Button variant="primary" onClick={create}>＋ Gửi yêu cầu</Button>
+        <div className="row" style={{ gap: 16, flexWrap: "wrap", alignItems: "flex-start", marginBottom: 10 }}>
+          <div>
+            <label className="label">Bang + Zip code</label>
+            <StateZipInput value={newSz} onChange={setNewSz} onEnter={create} />
+          </div>
+          <div style={{ flex: "1 1 220px" }}>
+            <label className="label">Note</label>
+            <textarea className="input" rows={1} maxLength={500} value={newNote} placeholder="Yêu cầu thêm (nếu có)…"
+              onChange={(e) => setNewNote(e.target.value)} style={{ resize: "vertical" }} />
+          </div>
+        </div>
+        <Button variant="primary" onClick={create} disabled={sending}>＋ Gửi yêu cầu</Button>
       </div>
 
       {reqs.length === 0 && <div className="muted">Chưa có yêu cầu nào.</div>}
@@ -145,8 +210,7 @@ export default function Requests({ currentUser }) {
               ? <span className="badge green" title="Đã cấp thẻ — giữ lại để đối chiếu">🔒 Đã lưu</span>
               : <Button sm variant="danger" onClick={() => remove(r.id)}>Xóa</Button>}
           </div>
-          <textarea className="input" rows={2} defaultValue={r.content} style={{ resize: "vertical", marginBottom: 10 }}
-            onBlur={(e) => { if (e.target.value !== r.content) update(r.id, { content: e.target.value }); }} />
+          <RequestFields r={r} onSave={(body) => update(r.id, body)} />
           <div className="row" style={{ gap: 18, flexWrap: "wrap" }}>
             <div className="row" style={{ gap: 6 }}>
               <span className="muted">Thẻ được cấp:</span>
