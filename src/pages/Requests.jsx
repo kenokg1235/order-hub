@@ -2,29 +2,30 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
 import { Button, Badge } from "../ui.jsx";
 import { useCardDecrypt } from "../useLanKey.js";
-import StateZipInput, { stateZipError } from "../StateZipInput.jsx";
-
-const EMPTY_SZ = { state: "", zip: "" };
+import StateZipInput, { stateZipText } from "../StateZipInput.jsx";
+import { readStateZip } from "../../server/us-states.js";
 
 // Bang + Zip + Note của 1 yêu cầu đã gửi. Chỉ lưu khi bấm Lưu (đổi bang rồi mới đổi zip → tránh tự cấp nhầm giữa chừng).
 function RequestFields({ r, onSave }) {
-  const saved = { state: r.parsed?.state || "", zip: r.parsed?.zip || "" };
+  const saved = stateZipText(r.parsed || {});
   const [sz, setSz] = useState(saved);
   const [note, setNote] = useState(r.reqNote || "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const reset = () => { setSz(saved); setNote(r.reqNote || ""); setError(""); };
   useEffect(reset, [r.content, r.reqNote]);
-  const szDirty = sz.state !== saved.state || sz.zip !== saved.zip;
+  const p = readStateZip(sz);
+  const szDirty = p.error ? sz.trim() !== saved : stateZipText(p) !== saved;
   const noteDirty = note.trim() !== (r.reqNote || "");
   // Yêu cầu cũ viết chữ tự do ("Georgia ko tien") → vẫn hiện nguyên văn.
-  const isOldText = r.content && r.content.trim().toUpperCase() !== [saved.state, saved.zip].filter(Boolean).join(" ");
+  const isOldText = r.content && r.content.trim().toUpperCase() !== saved;
   async function save() {
-    const e = szDirty ? stateZipError(sz) : "";
+    if (!szDirty && !noteDirty) return;
+    const e = szDirty ? p.error : "";
     setError(e);
     if (e || busy) return;
     setBusy(true);
-    await onSave({ ...(szDirty ? sz : {}), ...(noteDirty ? { note: note.trim() } : {}) });
+    await onSave({ ...(szDirty ? { state: p.state, zip: p.zip } : {}), ...(noteDirty ? { note: note.trim() } : {}) });
     setBusy(false);
   }
   return (
@@ -32,7 +33,7 @@ function RequestFields({ r, onSave }) {
       <div className="row" style={{ gap: 16, flexWrap: "wrap", alignItems: "flex-start" }}>
         <div>
           <label className="label">Bang + Zip code</label>
-          <StateZipInput value={sz} onChange={setSz} onEnter={save} />
+          <StateZipInput value={sz} savedValue={saved} onChange={setSz} onEnter={save} />
         </div>
         <div style={{ flex: "1 1 220px" }}>
           <label className="label">Note</label>
@@ -66,7 +67,7 @@ export default function Requests({ currentUser }) {
   const [errorStatuses, setErrorStatuses] = useState([]); // thẻ lỗi
   const isLocked = (st) => !isAdmin && lockStatuses.map((s) => s.toLowerCase()).includes(String(st || "").toLowerCase());
   const otherStatuses = cardStatuses.filter((s) => ![...lockStatuses, ...errorStatuses].map((x) => x.toLowerCase()).includes(s.toLowerCase()));
-  const [newSz, setNewSz] = useState(EMPTY_SZ);
+  const [newSz, setNewSz] = useState("");
   const [newNote, setNewNote] = useState("");
   const [sending, setSending] = useState(false);
   const [copied, setCopied] = useState("");
@@ -126,12 +127,12 @@ export default function Requests({ currentUser }) {
 
   async function create() {
     if (sending) return;
-    const e = stateZipError(newSz);
-    setErr(e);
-    if (e) return;
+    const { state, zip, error } = readStateZip(newSz);
+    setErr(error);
+    if (error) return;
     setSending(true);
     try {
-      const r = await api.post("/api/card-requests", { ...newSz, note: newNote.trim() }); setNewSz(EMPTY_SZ); setNewNote(""); load();
+      const r = await api.post("/api/card-requests", { state, zip, note: newNote.trim() }); setNewSz(""); setNewNote(""); load();
       if (r.autoAssigned) { setErr("✓ Đã tự cấp thẻ từ kho (cùng bang) cho yêu cầu này."); setTimeout(() => setErr(""), 4000); }
     }
     catch (e) { setErr(e.message); }

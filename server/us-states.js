@@ -20,3 +20,26 @@ export function stateFromZip(zip) {
   const hit = ZIP3_RANGES.find(([a, b]) => p >= a && p <= b);
   return hit ? hit[2] : "";
 }
+
+// Đọc CHẶT ô Bang + Zip: chỉ nhận đúng form (mã 2 chữ hoặc tên bang + zip 5 số), có chữ thừa → báo lỗi.
+// BẮT BUỘC đủ cả bang lẫn zip. Zip+4 (78253-1234) → lấy 5 số đầu.
+export function readStateZip(text) {
+  const bad = (error) => ({ state: "", zip: "", error });
+  const t = String(text || "").trim().toLowerCase().replace(/[\s,.;:|/_-]+/g, " ").trim();
+  if (!t) return bad("Hãy nhập Bang + Zip code.");
+  const m = t.match(/^([a-z ]*?) ?(?:(\d+)(?: (\d{4}))?)?$/);
+  if (!m) return bad("Sai form — chỉ nhập Bang + Zip, vd: TX 78253. Yêu cầu khác ghi vào Note.");
+  const name = m[1].trim(); const zip = m[2] || "";
+  if (zip && zip.length !== 5) return bad("Zip code phải đủ 5 số.");
+  if (!name) return bad("Thiếu bang — phải có đủ Bang + Zip, vd: TX 78253.");
+  const codeOf = (n) => Object.hasOwn(US_STATES, n.toUpperCase()) ? n.toUpperCase()
+    : (Object.entries(US_STATES).find(([, full]) => full === n) || [])[0];
+  let state = codeOf(name);
+  if (!state) {   // "Mississippi MS" — ghi cả tên lẫn mã của CÙNG một bang
+    const w = name.split(" "), a = codeOf(w.slice(0, -1).join(" ")), b = codeOf(w[w.length - 1]);
+    if (a && a === b) state = a;
+  }
+  if (!state) return bad("Sai tên bang — viết tắt (TX) hoặc đầy đủ (Texas), đúng chính tả. Yêu cầu khác ghi vào Note.");
+  if (!zip) return bad(`Thiếu zip code — phải có đủ Bang + Zip, vd: ${state} 12345.`);
+  return { state, zip, error: "" };
+}

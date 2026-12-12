@@ -26,7 +26,7 @@ import {
   publicUser, requireAuth, requireAdmin, allowedStores,
 } from "./auth.js";
 import { registerSalaryRoutes } from "./salary.js";
-import { US_STATES, stateFromZip } from "./us-states.js";
+import { US_STATES, stateFromZip, readStateZip } from "./us-states.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1899,21 +1899,18 @@ app.get("/api/card-values", requireAuth, blockLister, (req, res) => {
   res.json({ cards: db.prepare("SELECT DISTINCT card_value FROM card_requests WHERE card_value!=''").all().map((r) => r.card_value) });
 });
 
-// Yêu cầu thẻ theo form Bang + Zip của Mỹ → content chuẩn "TX 78253" (zip được để trống → "TX").
+// Yêu cầu thẻ theo form Bang + Zip của Mỹ → content chuẩn "TX 78253". Bắt buộc đủ cả bang lẫn zip.
+// Trang cũ chưa tải lại gửi chữ tự do (content) → cũng phải đúng form.
 function requestContent(b) {
-  const state = String(b.state || "").trim().toUpperCase(), zip = String(b.zip || "").trim();
-  if (!Object.hasOwn(US_STATES, state)) return { error: "Hãy chọn Bang." };
-  if (zip && !/^\d{5}$/.test(zip)) return { error: "Zip code phải đủ 5 số." };
-  return { content: zip ? `${state} ${zip}` : state };
+  const { state, zip, error } = readStateZip("state" in b ? `${b.state || ""} ${b.zip || ""}` : b.content);
+  return error ? { error } : { content: `${state} ${zip}` };
 }
 const cleanReqNote = (v) => String(v || "").trim().slice(0, 500);
 
 // Employee creates a request.
 app.post("/api/card-requests", requireAuth, blockLister, (req, res) => {
   const b = req.body || {};
-  // Trang cũ chưa tải lại vẫn gửi chữ tự do (content) → nhận nếu đọc được bang.
-  const form = "state" in b ? requestContent(b)
-    : parseStateZipText(b.content).state ? { content: String(b.content).trim() } : { error: "Hãy chọn Bang + Zip code (tải lại trang bằng Ctrl + F5)." };
+  const form = requestContent(b);
   if (form.error) return res.status(400).json({ error: form.error });
   const reqNote = cleanReqNote(b.note);
   const id = newId("req"), now = Date.now();
@@ -1950,7 +1947,7 @@ app.put("/api/card-requests/:id", requireAuth, blockLister, (req, res) => {
     if (curIsValid && !newIsValid)
       return res.status(403).json({ error: "Thẻ hợp lệ đã khóa — chỉ đổi trong nhóm hợp lệ (Admin mới đổi khác)." });
   }
-  if ("state" in b) {
+  if ("state" in b || ("content" in b && b.content !== r.content)) {
     const form = requestContent(b);
     if (form.error) return res.status(400).json({ error: form.error });
     b.content = form.content;

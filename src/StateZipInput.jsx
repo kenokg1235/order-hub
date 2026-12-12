@@ -1,37 +1,28 @@
 import React from "react";
-import { US_STATES, stateFromZip } from "../server/us-states.js";
+import { US_STATES, stateFromZip, readStateZip } from "../server/us-states.js";
 
 const cap = (s) => s.replace(/\b[a-z]/g, (c) => c.toUpperCase()).replace(" Of ", " of ");
-const OPTIONS = Object.entries(US_STATES).map(([code, name]) => [code, cap(name)]).sort((a, b) => a[1].localeCompare(b[1]));
+export const stateZipText = ({ state, zip }) => [state, zip].filter(Boolean).join(" ");
 
-// Lỗi của cặp bang + zip ("" = hợp lệ). Zip được để trống, nhưng đã nhập thì phải đủ 5 số.
-export function stateZipError({ state, zip }) {
-  if (!state) return "Hãy chọn Bang.";
-  if (zip && !/^\d{5}$/.test(zip)) return "Zip code phải đủ 5 số.";
-  return "";
-}
-
-// Ô nhập Bang + Zip code của Mỹ. Nhập đủ 5 số zip mà chưa chọn bang → tự chọn bang theo zip.
-export default function StateZipInput({ value, onChange, onEnter }) {
-  const { state, zip } = value;
-  const zipState = zip.length === 5 ? stateFromZip(zip) : "";
-  function setZip(raw) {
-    const z = raw.replace(/\D/g, "").slice(0, 5);
-    onChange({ state: state || (z.length === 5 ? stateFromZip(z) : ""), zip: z });
-  }
+// 1 ô gõ / dán Bang + Zip code của Mỹ: "TX 78253", "Texas 78253", "TX, 78253-1234"… Rời ô → tự đưa về dạng chuẩn "TX 78253".
+// savedValue = giá trị đang lưu: chưa sửa gì thì không báo lỗi (yêu cầu cũ có thể thiếu zip).
+// value = chữ trong ô; nơi dùng gọi readStateZip(value) để lấy { state, zip, error }.
+export default function StateZipInput({ value, savedValue, onChange, onEnter }) {
+  const p = readStateZip(value);
+  const zipState = p.zip ? stateFromZip(p.zip) : "";
+  const mismatch = !p.error && zipState && zipState !== p.state;
   return (
     <div>
-      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-        <select className="input" style={{ width: 220 }} value={state} aria-label="Bang"
-          onChange={(e) => onChange({ state: e.target.value, zip })}>
-          <option value="">— Chọn bang —</option>
-          {OPTIONS.map(([code, name]) => <option key={code} value={code}>{code} - {name}</option>)}
-        </select>
-        <input className="input" style={{ width: 130 }} value={zip} inputMode="numeric" placeholder="Zip (5 số)" aria-label="Zip code"
-          onChange={(e) => setZip(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") onEnter?.(); }} />
-      </div>
-      {state && zipState && zipState !== state && (
-        <div style={{ color: "var(--red)", fontSize: 12, marginTop: 4 }}>⚠ Zip {zip} thuộc bang {zipState}, không phải {state} — kiểm tra lại.</div>
+      <input className="input" style={{ width: 260 }} value={value} placeholder="Dán vào đây, vd: TX 78253" aria-label="Bang + Zip code"
+        onChange={(e) => onChange(e.target.value)}
+        onBlur={() => { if (!p.error && stateZipText(p) !== value) onChange(stateZipText(p)); }}
+        onKeyDown={(e) => { if (e.key === "Enter") onEnter?.(); }} />
+      {value.trim() !== "" && value !== savedValue && (
+        <div style={{ color: p.error || mismatch ? "var(--red)" : "var(--green)", fontSize: 12, marginTop: 4, maxWidth: 260 }}>
+          {p.error ? `✕ ${p.error}`
+            : mismatch ? `⚠ Zip ${p.zip} thuộc bang ${zipState}, không phải ${p.state} — kiểm tra lại.`
+            : `✓ ${cap(US_STATES[p.state])} · ${p.zip}`}
+        </div>
       )}
     </div>
   );
