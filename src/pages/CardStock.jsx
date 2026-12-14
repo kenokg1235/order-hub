@@ -3,7 +3,11 @@ import { api } from "../api.js";
 import { Button, Badge } from "../ui.jsx";
 import { useFormulaBar } from "../useFormulaBar.jsx";
 import { useCardDecrypt } from "../useLanKey.js";
-import { prepareCardForSave, onLanKeyChange, lanKeyReady } from "../cardKeyLan.js";
+import { prepareCardForSave, readCardText, isEncrypted, onLanKeyChange, lanKeyReady } from "../cardKeyLan.js";
+import { findStateZip, stateFromZip, stateName, stateZipText } from "../../server/us-states.js";
+
+// Bang + zip đọc từ nội dung thẻ (bang theo zip); không đọc chắc được → "".
+const stateZipOfCard = async (card) => stateZipText(findStateZip(await readCardText(card)));
 
 // Kho thẻ — thẻ do Admin/người mua nhập sẵn (MÃ HÓA). Copy MÃ giao cho ai thì ghim tên người nhận.
 export default function CardStock({ currentUser }) {
@@ -62,10 +66,11 @@ export default function CardStock({ currentUser }) {
     setBusy(true); setErr("");
     try {
       const rows = [];
-      for (const line of lines) rows.push({ card: await prepareCardForSave(line), note: addNote.trim(), pool: addPool });
+      for (const line of lines) rows.push({ card: await prepareCardForSave(line), stateZip: await stateZipOfCard(line), note: addNote.trim(), pool: addPool });
+      const noSz = rows.filter((x) => !x.stateZip).length;
       const r = await api.post("/api/card-stock", { rows });
       setAddText(""); setAddNote("");
-      setErr(`✓ Đã thêm ${r.added} thẻ vào kho.${r.autoAssigned ? ` Tự cấp ${r.autoAssigned} thẻ cho yêu cầu đang chờ cùng bang.` : ""}`); setTimeout(() => setErr(""), 4000);
+      setErr(`✓ Đã thêm ${r.added} thẻ vào kho.${noSz ? ` ${noSz} thẻ không đọc được bang + zip — điền tay trong bảng.` : ""}${r.autoAssigned ? ` Tự cấp ${r.autoAssigned} thẻ cho yêu cầu đang chờ cùng bang.` : ""}`); setTimeout(() => setErr(""), noSz ? 10000 : 4000);
       load();
     } catch (e) {
       if (e.code === "NO_LAN_KEY") setErr("Cần khóa thẻ (ở văn phòng hoặc đã nhập khóa) để nhập số thật — hoặc dán MÃ đã mã hóa.");
@@ -79,6 +84,26 @@ export default function CardStock({ currentUser }) {
   const [one, setOneState] = useState({ card: "", stateZip: "", note: "" });
   const setOne = (k, v) => setOneState((p) => ({ ...p, [k]: v }));
   const oneCardRef = useRef(null);
+  // Dán thẻ → tự điền ô Bang + Zip; người dùng đã tự gõ ô này thì không ghi đè.
+  const oneAuto = useRef("");
+  const [oneInfo, setOneInfo] = useState(null);   // { state, zip, wrote } đọc từ thẻ đang nhập
+  async function onOneCard(v) {
+    setOne("card", v);
+    const f = findStateZip(await readCardText(v)), sz = stateZipText(f), prev = oneAuto.current;
+    oneAuto.current = sz; setOneInfo(v.trim() ? f : null);
+    setOneState((p) => p.card === v && (!p.stateZip.trim() || p.stateZip === prev) ? { ...p, stateZip: sz } : p);
+  }
+  // Thêm nhiều thẻ: đếm trước số dòng đọc được bang + zip.
+  const bulkInfo = useMemo(() => {
+    const info = { total: 0, ok: 0, codes: 0, fixed: 0, miss: [] };
+    addText.split("\n").map((x) => x.trim()).filter(Boolean).forEach((line, i) => {
+      info.total++;
+      if (isEncrypted(line)) { info.codes++; return; }
+      const f = findStateZip(line);
+      if (!f.zip) info.miss.push(i + 1); else { info.ok++; if (f.wrote) info.fixed++; }
+    });
+    return info;
+  }, [addText]);
   const onOneKey = (e) => { if (e.key === "Enter") { e.preventDefault(); addOne(); } };
   async function addOne() {
     if (busy) return;
@@ -86,8 +111,8 @@ export default function CardStock({ currentUser }) {
     if (!raw) { setErr("Nhập số thẻ"); oneCardRef.current?.focus(); return; }
     setBusy(true); setErr("");
     try {
-      const r = await api.post("/api/card-stock", { rows: [{ card: await prepareCardForSave(raw), stateZip: one.stateZip.trim(), note: one.note.trim(), pool: addPool }] });
-      setOneState((p) => ({ ...p, card: "", stateZip: "" }));
+      const r = await api.post("/api/card-stock", { rows: [{ card: await prepareCardForSave(raw), stateZip: one.stateZip.trim() || await stateZipOfCard(raw), note: one.note.trim(), pool: addPool }] });
+      setOneState((p) => ({ ...p, card: "", stateZip: "" })); oneAuto.current = ""; setOneInfo(null);
       setErr(r.autoAssigned ? "✓ Đã thêm 1 thẻ — và tự cấp ngay cho yêu cầu đang chờ cùng bang." : "✓ Đã thêm 1 thẻ vào kho."); setTimeout(() => setErr(""), 3000);
       load();
     } catch (e) {
@@ -107,7 +132,10 @@ export default function CardStock({ currentUser }) {
     const raw = String(v || "").trim();
     if (raw === "" && s.card && isLockedText(cardText(s.card))) return;   // ô khóa để trống → giữ thẻ cũ
     if (raw === cardText(s.card)) return;
-    try { saveStock(s.id, { card: await prepareCardForSave(raw) }); }
+    try {
+      const sz = s.stateZip ? "" : await stateZipOfCard(raw);   // ô Bang + Zip còn trống → điền luôn theo thẻ mới
+      saveStock(s.id, { card: await prepareCardForSave(raw), ...(sz ? { stateZip: sz } : {}) });
+    }
     catch (e) { if (e.code === "NO_LAN_KEY") setErr("Cần khóa để nhập số thật — hoặc dán MÃ đã mã hóa."); else setErr(e.message); }
   }
   async function remove(s) {
@@ -168,18 +196,27 @@ export default function CardStock({ currentUser }) {
           <label className="label">Thêm 1 thẻ — điền rồi nhấn <b>Enter</b> (hoặc ＋ Thêm) để thêm tiếp thẻ kế (nhập số thật khi có khóa, hoặc dán MÃ đã mã hóa)</label>
           <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             <input ref={oneCardRef} className="input" style={{ width: 230, fontFamily: "monospace" }} value={one.card} placeholder="Số thẻ / MÃ *"
-              onChange={(e) => setOne("card", e.target.value)} onKeyDown={onOneKey} />
+              onChange={(e) => onOneCard(e.target.value)} onKeyDown={onOneKey} />
             <input className="input" style={{ width: 150 }} value={one.stateZip} placeholder="Bang + Zip (vd CA 90001)"
               onChange={(e) => setOne("stateZip", e.target.value)} onKeyDown={onOneKey} />
             <input className="input" style={{ width: 240 }} value={one.note} placeholder="Ghi chú (bank / số dư…)"
               onChange={(e) => setOne("note", e.target.value)} onKeyDown={onOneKey} />
             <Button variant="primary" disabled={busy} onClick={addOne}>{busy ? "Đang thêm…" : "＋ Thêm"}</Button>
           </div>
-          <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>Thêm xong ô Số thẻ và Bang + Zip tự xóa, Ghi chú được giữ lại cho thẻ kế.</div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>Thẻ có kèm địa chỉ → ô Bang + Zip tự điền. Thêm xong ô Số thẻ và Bang + Zip tự xóa, Ghi chú được giữ lại cho thẻ kế.</div>
+          {oneInfo && <div style={{ fontSize: 12, marginTop: 4, color: oneInfo.zip ? "var(--green)" : "var(--muted)" }}>
+            {oneInfo.zip ? `📍 Đọc từ thẻ: ${stateZipText(oneInfo)}${oneInfo.wrote ? ` (thẻ ghi ${stateName(oneInfo.wrote)} — đã đổi theo zip)` : ""}` : "📍 Không đọc được bang + zip từ thẻ này — điền tay."}
+          </div>}
         </>) : (<>
         <label className="label">Thêm thẻ vào kho — mỗi dòng 1 thẻ (nhập số thật khi có khóa, hoặc dán MÃ đã mã hóa)</label>
         <textarea className="input" rows={3} value={addText} placeholder={"5402...\n4094...\n…"} style={{ resize: "vertical", marginBottom: 8, fontFamily: "monospace" }}
           onChange={(e) => setAddText(e.target.value)} />
+        {bulkInfo.total > 0 && <div style={{ fontSize: 12, marginBottom: 8, color: bulkInfo.miss.length ? "var(--muted)" : "var(--green)" }}>
+          📍 Đọc được bang + zip: <b>{bulkInfo.ok}/{bulkInfo.total - bulkInfo.codes}</b> thẻ
+          {bulkInfo.fixed > 0 && ` · ${bulkInfo.fixed} thẻ ghi sai bang, đã đổi theo zip`}
+          {bulkInfo.miss.length > 0 && ` · chưa đọc được: thẻ thứ ${bulkInfo.miss.slice(0, 15).join(", ")}${bulkInfo.miss.length > 15 ? "…" : ""}`}
+          {bulkInfo.codes > 0 && ` · ${bulkInfo.codes} MÃ sẽ đọc khi bấm thêm`}
+        </div>}
         <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
           <input className="input" style={{ maxWidth: 320 }} value={addNote} placeholder="Ghi chú chung (bank / số dư…) — tùy chọn"
             onChange={(e) => setAddNote(e.target.value)} />
@@ -193,6 +230,8 @@ export default function CardStock({ currentUser }) {
       <CardStateStats stock={stock} />
 
       <StateStats stockRev={stock.length + "|" + stock.filter((s) => s.stateZip).length + "|" + assigned} />
+
+      <StateZipFiller stock={stock} cardText={cardText} onDone={(msg) => { setErr(msg); setTimeout(() => setErr(""), 6000); load(); }} />
 
       {err && <div style={{ color: err.startsWith("✓") ? "var(--green)" : "var(--red)", marginBottom: 10 }}>{err}</div>}
 
@@ -276,6 +315,67 @@ export default function CardStock({ currentUser }) {
           {filtered.length === 0 && <div className="muted" style={{ marginTop: 10 }}>Không có thẻ khớp bộ lọc.</div>}
         </div>
       )}
+    </div>
+  );
+}
+
+// 📍 Tự điền bang + zip cho thẻ ĐÃ CÓ trong kho: thẻ còn trống ô này + thẻ có bang không khớp zip. Xem trước rồi mới lưu.
+function StateZipFiller({ stock, cardText, onDone }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const items = []; let locked = 0, unread = 0;
+  for (const s of stock) {
+    const byZip = s.parsed?.zip ? stateFromZip(s.parsed.zip) : "";
+    if (s.stateZip) {
+      if (byZip && byZip !== s.parsed.state) items.push({ s, next: stateZipText({ state: byZip, zip: s.parsed.zip }), from: s.stateZip });
+      continue;
+    }
+    const t = s.card ? cardText(s.card) : "";
+    if (!t) continue;
+    if (t === "🔒" || t === "…") { locked++; continue; }
+    const f = findStateZip(t);
+    if (f.zip) items.push({ s, next: stateZipText(f), from: f.wrote ? `thẻ ghi ${stateName(f.wrote)}` : "" }); else unread++;
+  }
+  if (!items.length && !locked && !unread) return null;
+  const toAuto = items.filter(({ s }) => s.pool === "auto" && !(s.recipient || "").trim()).length;
+  async function save() {
+    setBusy(true); setErr("");
+    try {
+      const r = await api.post("/api/card-stock/state-zips", { items: items.map(({ s, next }) => ({ id: s.id, stateZip: next })) });
+      setOpen(false);
+      onDone(`✓ Đã điền bang + zip cho ${r.updated} thẻ.${r.autoAssigned ? ` Tự cấp ${r.autoAssigned} thẻ cho yêu cầu đang chờ cùng bang.` : ""}`);
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  }
+  return (
+    <div className="card" style={{ padding: "12px 16px", marginBottom: 16 }}>
+      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+        <b>📍 Tự điền bang + zip từ thẻ</b>
+        {items.length > 0 && <Badge color="green">{items.length} thẻ điền được</Badge>}
+        {unread > 0 && <Badge title="Nội dung thẻ không có zip rõ ràng — điền tay trong bảng">{unread} không đọc được</Badge>}
+        {locked > 0 && <Badge title="Cần khóa thẻ (ở văn phòng hoặc đã nhập khóa) để đọc">🔒 {locked} cần khóa</Badge>}
+        <div className="spacer" />
+        {items.length > 0 && <Button sm variant={open ? "" : "primary"} onClick={() => setOpen((v) => !v)}>{open ? "Đóng" : "Xem trước"}</Button>}
+      </div>
+      {open && items.length > 0 && <>
+        <div style={{ maxHeight: 300, overflowY: "auto", margin: "10px 0" }}>
+          <table className="tbl" style={{ width: "100%" }}>
+            <thead><tr><th>Thẻ</th><th>Kho</th><th>Bang + Zip sẽ điền</th><th>Đổi bang theo zip</th></tr></thead>
+            <tbody>{items.map(({ s, next, from }) => (
+              <tr key={s.id}>
+                <td style={{ fontFamily: "monospace" }}>{/^[🔒…]/u.test(cardText(s.card)) ? "🔒" : cardText(s.card).slice(0, 19) + "…"}</td>
+                <td>{s.pool === "auto" ? "🤖 Auto cấp" : "📦 Lưu trữ"}</td>
+                <td><b>{next}</b></td>
+                <td>{from ? <span className="badge amber">{from}</span> : <span className="muted">—</span>}</td>
+              </tr>))}</tbody>
+          </table>
+        </div>
+        {toAuto > 0 && <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
+          ⚠ {toAuto} thẻ nằm trong 🤖 Kho auto cấp: nếu tự cấp đang bật, lưu xong thẻ có thể được cấp ngay cho yêu cầu đang chờ cùng bang.
+        </div>}
+        {err && <div style={{ color: "var(--red)", marginBottom: 8 }}>{err}</div>}
+        <Button variant="primary" disabled={busy} onClick={save}>{busy ? "Đang lưu…" : `Lưu bang + zip cho ${items.length} thẻ`}</Button>
+      </>}
     </div>
   );
 }

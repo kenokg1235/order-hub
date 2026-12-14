@@ -52,3 +52,40 @@ export function readStateZip(text) {
   if (!zip) return bad(`Thiếu zip code — phải có đủ Bang + Zip, vd: ${state} 12345.`);
   return { state, zip, error: "" };
 }
+
+// Ô Bang + Zip của THẺ KHO: zip quyết định bang ("CA 77001" → "Texas 77001"; chỉ có zip → tự thêm bang).
+// Có chữ khác ngoài bang + zip → giữ nguyên như đã gõ.
+export function fixStateByZip(text) {
+  const raw = String(text || "").trim().replace(/\s+/g, " ");
+  const only = raw.match(/^(\d{5})(?:-\d{4})?$/);
+  const p = only ? { state: "", zip: only[1] } : readStateZip(raw);
+  const state = p.zip ? stateFromZip(p.zip) || p.state : "";
+  return state ? stateZipText({ state, zip: p.zip }) : raw;
+}
+
+// Tìm bang + zip trong nội dung thẻ ("số thẻ|hạn|cvv|tên|địa chỉ|Houston|TX|77001"). Bang LUÔN lấy theo zip.
+// Không chắc chắn (không thấy zip, hoặc nhiều zip khác nhau) → state/zip rỗng. wrote = bang ghi sai trong thẻ (nếu có).
+const STATE_WORDS = Object.entries(US_STATES).flatMap(([code, name]) => [[name, code], [code.toLowerCase(), code]]);
+const STATE_RE = STATE_WORDS.map(([w]) => w).sort((a, b) => b.length - a.length).join("|");
+export function findStateZip(text) {
+  const t = " " + String(text || "").toLowerCase()
+    .replace(/[^\s|,;:]+@[^\s|,;:]+/g, " | ")                                                              // email có thể chứa 5 số
+    .replace(/(?<!\d)(?:\d{15,16}|\d{4}([ -])\d{4}\1\d{4}\1\d{4}|\d{4}[ -]\d{6}[ -]\d{5})(?!\d)/g, " | ")   // số thẻ
+    .replace(new RegExp(`(?<![a-z])(${STATE_RE})(\\d{5})(?!\\d)`, "g"), "$1 $2") + " ";                // "TX77001" viết dính
+  const found = [];
+  for (const m of t.matchAll(/(?<![\da-z#$.])(\d{5})(?:-\d{4})?(?![\da-z])/g)) {
+    const state = stateFromZip(m[1]); if (!state) continue;
+    const before = t.slice(0, m.index).match(new RegExp(`(?<![a-z])(${STATE_RE})[^a-z0-9]*$`));
+    const rest = t.slice(m.index + m[0].length);
+    const after = rest.match(new RegExp(`^[^a-z0-9]*(${STATE_RE})(?![a-z])`));
+    const street = /^ +(?!usa?\b|united states)[a-z]/.test(rest) || /^ +\d+(?:st|nd|rd|th)\b/.test(rest);   // "12345 Main St" = số nhà
+    const score = before ? 3 : street ? 0 : after ? 2 : 1;
+    if (!score) continue;
+    const w = (before || after || [])[1], wrote = w ? STATE_WORDS.find(([x]) => x === w)[1] : "";
+    found.push({ state, zip: m[1], wrote: wrote && wrote !== state ? wrote : "", score });
+  }
+  const best = Math.max(0, ...found.map((f) => f.score)), top = found.filter((f) => f.score === best);
+  const none = { state: "", zip: "", wrote: "" };
+  if (!top.length || top.some((f) => f.zip !== top[0].zip)) return none;
+  return { state: top[0].state, zip: top[0].zip, wrote: top[0].wrote };
+}

@@ -26,7 +26,7 @@ import {
   publicUser, requireAuth, requireAdmin, allowedStores,
 } from "./auth.js";
 import { registerSalaryRoutes } from "./salary.js";
-import { US_STATES, stateFromZip, readStateZip, stateZipText, expandStateZip } from "./us-states.js";
+import { US_STATES, stateFromZip, readStateZip, stateZipText, expandStateZip, fixStateByZip } from "./us-states.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -2102,7 +2102,7 @@ const runAutoAssign = () => { try { return autoAssignCards(); } catch (e) { cons
 // ── Kho thẻ (card_stock): thẻ Admin/người mua nhập sẵn, mã hóa; ghim tên người nhận khi giao ──
 const isCardManager = (u) => u.role === "Admin" || u.canCardStock;   // Admin hoặc người được Admin cấp quyền Kho thẻ
 const cardStockOut = (r) => ({ id: r.id, card: r.card_value, note: r.note || "", recipient: r.recipient || "",
-  stateZip: r.state_zip || "", parsed: parseStateZipText(r.state_zip), pool: r.pool === "auto" ? "auto" : "store", assignedAt: r.assigned_at || 0, createdAt: r.created_at });
+  stateZip: expandStateZip(r.state_zip || ""), parsed: parseStateZipText(r.state_zip), pool: r.pool === "auto" ? "auto" : "store", assignedAt: r.assigned_at || 0, createdAt: r.created_at });
 
 // Cấu hình tự cấp (người quản lý Kho thẻ): bật/tắt chung + chọn nhân viên được tự cấp.
 app.get("/api/card-stock/auto-config", requireAuth, (req, res) => {
@@ -2144,7 +2144,7 @@ app.post("/api/card-stock", requireAuth, (req, res) => {
       const card = String(r.card || "").trim();
       if (!card) continue;
       if (plaintextCard({ card })) return "PLAINTEXT";
-      ins.run(newId("stk"), card, String(r.note || ""), String(r.stateZip || "").trim().replace(/\s+/g, " "),
+      ins.run(newId("stk"), card, String(r.note || ""), fixStateByZip(r.stateZip),
         (r.pool || b.pool) === "auto" ? "auto" : "store", "", req.user.id, now + (rows.length - i));
       added++;
     }
@@ -2153,6 +2153,26 @@ app.post("/api/card-stock", requireAuth, (req, res) => {
   if (bad === "PLAINTEXT") return res.status(400).json({ error: "Thẻ phải ở dạng mã hóa — cần ở văn phòng (có khóa) hoặc đã nhập khóa." });
   const autoAssigned = added ? runAutoAssign() : 0;   // thẻ mới vào kho → cấp cho yêu cầu đang chờ cùng bang
   res.json({ ok: true, added, autoAssigned });
+});
+
+// Điền bang + zip cho NHIỀU thẻ kho một lượt (trình duyệt đọc từ nội dung thẻ, máy chủ chỉ nhận bang + zip).
+// Chỉ ghi vào thẻ CÒN TRỐNG ô này hoặc thẻ có bang không khớp zip. Ghi xong hết mới tự cấp → chọn đúng thẻ zip gần nhất.
+app.post("/api/card-stock/state-zips", requireAuth, (req, res) => {
+  if (!isCardManager(req.user)) return res.status(403).json({ error: "Không có quyền" });
+  const items = Array.isArray(req.body?.items) ? req.body.items : [];
+  let updated = 0;
+  db.transaction(() => {
+    for (const it of items) {
+      const r = db.prepare("SELECT id, state_zip FROM card_stock WHERE id=?").get(String(it?.id || ""));
+      const p = readStateZip(fixStateByZip(it?.stateZip));
+      if (!r || p.error) continue;
+      const cur = parseStateZipText(r.state_zip), byZip = cur.zip ? stateFromZip(cur.zip) : "";
+      if ((r.state_zip || "").trim() && !(byZip && byZip !== cur.state)) continue;
+      db.prepare("UPDATE card_stock SET state_zip=? WHERE id=?").run(stateZipText(p), r.id);
+      updated++;
+    }
+  })();
+  res.json({ ok: true, updated, autoAssigned: updated ? runAutoAssign() : 0 });
 });
 
 // Sửa thẻ kho: card / note / recipient. Ghim recipient lần đầu → đóng dấu thời điểm giao.
@@ -2165,7 +2185,7 @@ app.put("/api/card-stock/:id", requireAuth, (req, res) => {
   const sets = [], vals = [];
   if ("card" in b) { sets.push("card_value=?"); vals.push(String(b.card || "").trim()); }
   if ("note" in b) { sets.push("note=?"); vals.push(String(b.note || "")); }
-  if ("stateZip" in b) { sets.push("state_zip=?"); vals.push(String(b.stateZip || "").trim().replace(/\s+/g, " ")); }
+  if ("stateZip" in b) { sets.push("state_zip=?"); vals.push(fixStateByZip(b.stateZip)); }
   if ("pool" in b) { sets.push("pool=?"); vals.push(b.pool === "auto" ? "auto" : "store"); }
   if ("recipient" in b) {
     const name = String(b.recipient || "").trim();
@@ -2239,8 +2259,7 @@ app.get("/api/card-stock/state-stats", requireAuth, (req, res) => {
   // Thẻ kho còn trống (chưa ghim người nhận), Bang + Zip nhập tay dạng "CA 90001".
   const freeState = {}, freeZip = {};
   for (const c of db.prepare("SELECT state_zip FROM card_stock WHERE COALESCE(recipient,'')='' AND COALESCE(state_zip,'')!=''").all()) {
-    const st = (c.state_zip.match(/^[A-Za-z]{2}/) || [""])[0].toUpperCase();
-    const zp = (c.state_zip.match(/\d{5}/) || [""])[0];
+    const { state: st, zip: zp } = parseStateZipText(c.state_zip);   // đọc được cả "TX 77001" lẫn "Texas 77001"
     if (st) freeState[st] = (freeState[st] || 0) + 1;
     if (st && zp) freeZip[st + "|" + zp] = (freeZip[st + "|" + zp] || 0) + 1;
   }

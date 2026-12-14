@@ -65,6 +65,15 @@ export async function prepareCardForSave(input) {
   return _cipher.encCard(v);
 }
 
+// Đọc nội dung thẻ NGAY TRONG TRÌNH DUYỆT (để tìm bang + zip). Là MÃ mà không có khóa → "".
+export async function readCardText(input) {
+  const v = String(input || "").trim();
+  if (!isEncrypted(v)) return v;
+  if (!_ready || !_cipher) return "";
+  const t = await _cipher.decCard(v);
+  return t === "🔒" ? "" : t;
+}
+
 // ───────────────── CÁCH B: nhập khóa thẻ THỦ CÔNG trên trình duyệt (làm từ xa) ─────────────────
 // Khóa chỉ nằm trong RAM phiên này (sessionStorage, xóa khi đóng trình duyệt), KHÔNG gửi VPS, KHÔNG lưu đĩa.
 // Có xác minh bằng "token kiểm tra" (= mã hóa tất định một chuỗi cố định bằng khóa đúng, lưu ở settings,
