@@ -2107,24 +2107,23 @@ const runAutoAssign = () => { try { return autoAssignCards(); } catch (e) { cons
 
 // ── BÁO HẾT THẺ qua Telegram, 15 phút/lần, tới khi hết yêu cầu bị thiếu thẻ ──
 // Chỉ báo yêu cầu đáng lẽ được tự cấp (đang bật, nhân viên được tự cấp, đọc được bang) mà Kho auto không còn thẻ bang đó.
-// Admin nhận tất cả; người mua thẻ chỉ nhận yêu cầu của team mình (và không nhận team đã tắt thông báo).
+// Chỉ gửi người vào được Kho thẻ: Admin + người có quyền Kho thẻ (kho không chia team → nhận mọi team, trừ team đã tắt thông báo).
 function outOfCardTick() {
   if (!autoAssignEnabled()) return;
   const tg = getTelegram(); if (!tg.enabled || !tg.botToken) return;
   runAutoAssign();   // kho vừa có thẻ thì cấp trước, còn thiếu mới báo
   const off = autoCardOffUsers(), byUser = new Map();
+  const receivers = db.prepare("SELECT id, telegram_chat_id, muted_teams FROM users WHERE active=1 AND (role='Admin' OR can_card_stock=1) AND COALESCE(telegram_chat_id,'')!=''").all();
   for (const r of db.prepare("SELECT * FROM card_requests WHERE COALESCE(card_value,'')='' AND COALESCE(status,'')='' ORDER BY created_at ASC").all()) {
     if (off.has(r.requester_id)) continue;
     const { state, zip } = parseStateZipText(r.content);
     if (!state || pickStockCard(state, zip)) continue;
     const teams = userTeams(r.requester_id);
-    for (const uid of cardManagersForRequester(r.requester_id)) {
-      const u = db.prepare("SELECT telegram_chat_id, muted_teams FROM users WHERE id=?").get(uid);
-      if (!u?.telegram_chat_id) continue;
+    for (const u of receivers) {
       const muted = JSON.parse(u.muted_teams || "[]");
       if (teams.length && teams.every((t) => muted.includes(t))) continue;
-      if (!byUser.has(uid)) byUser.set(uid, { chat: u.telegram_chat_id, states: {} });
-      const st = byUser.get(uid).states;
+      if (!byUser.has(u.id)) byUser.set(u.id, { chat: u.telegram_chat_id, states: {} });
+      const st = byUser.get(u.id).states;
       (st[state] || (st[state] = [])).push(`${r.requester_name}${zip ? " " + zip : ""}`);
     }
   }
