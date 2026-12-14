@@ -2023,7 +2023,11 @@ app.put("/api/card-requests/:id", requireAuth, blockLister, (req, res) => {
 app.delete("/api/card-requests/:id", requireAuth, blockLister, (req, res) => {
   const r = db.prepare("SELECT * FROM card_requests WHERE id=?").get(req.params.id);
   if (!r) return res.json({ ok: true });
-  if (r.requester_id !== req.user.id && req.user.role !== "Admin") return res.status(403).json({ error: "Không có quyền" });
+  // Người mua thẻ chỉ xóa được yêu cầu của người CÙNG TEAM (đúng phạm vi họ thấy ở trang Mua thẻ).
+  const buyerOk = req.user.canBuyCard && teammateIds(req.user.teamIds).has(r.requester_id);
+  if (r.requester_id !== req.user.id && req.user.role !== "Admin" && !buyerOk) return res.status(403).json({ error: "Không có quyền" });
+  // Người xóa đang thấy yêu cầu CHƯA có thẻ, nhưng thẻ vừa được cấp xong → không xóa nhầm (kể cả Admin).
+  if (r.card_value && req.query.onlyEmpty) return res.status(409).json({ error: "Yêu cầu này vừa được cấp thẻ — chưa xóa. Xem lại rồi thử lại." });
   // Once a card has been issued, employees can't delete (kept for reconciliation).
   // Admin can always delete.
   if (r.card_value && req.user.role !== "Admin")

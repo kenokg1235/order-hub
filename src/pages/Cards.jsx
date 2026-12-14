@@ -132,6 +132,17 @@ export default function Cards({ currentUser }) {
     try { const { request } = await api.put(`/api/card-requests/${id}`, body); setReqs((p) => p.map((r) => r.id === id ? request : r)); }
     catch (e) { setErr(e.message); }
   }
+  // Xóa yêu cầu: chưa cấp thẻ → Admin + người mua thẻ; đã cấp thẻ → chỉ Admin (giữ lại để đối chiếu).
+  async function remove(r) {
+    const what = `${r.code} — ${r.content || "(trống)"} — ${r.requesterName}`;
+    const used = r.stats?.orders?.length || 0;
+    if (!confirm(r.card
+      ? `⚠ Yêu cầu này ĐÃ CẤP THẺ${used ? ` và thẻ đã dùng cho ${used} đơn` : ""}:\n${what}\n\nXóa thì thẻ không còn trong Mua thẻ và không được tính vào thống kê thẻ của nhân viên. Không hoàn tác được.\n\nVẫn xóa?`
+      : `Xóa yêu cầu này? Không hoàn tác được.\n${what}`)) return;
+    setErr("");
+    try { await api.del(`/api/card-requests/${r.id}${r.card ? "" : "?onlyEmpty=1"}`); setReqs((p) => p.filter((x) => x.id !== r.id)); }
+    catch (e) { setErr(e.message); load(); }
+  }
   // Cấp/sửa thẻ: số thật → mã hóa trong trình duyệt; mã đã có → giữ nguyên; không khóa → báo lỗi.
   async function saveCard(r, v) {
     const raw = String(v || "").trim();
@@ -203,7 +214,11 @@ export default function Cards({ currentUser }) {
           <tbody>
             {paged.map((r) => (
               <tr key={r.id} data-rid={r.id} style={{ background: statusColors[r.status] || undefined }}>
-                <td style={{ fontWeight: 600, whiteSpace: "nowrap" }}>{r.code}</td>
+                <td style={{ fontWeight: 600, whiteSpace: "nowrap" }}>
+                  {r.code}
+                  {(isAdmin || !r.card) && <button className="btn sm" style={{ marginLeft: 6 }} aria-label={"Xóa yêu cầu " + r.code}
+                    title={r.card ? "Xóa yêu cầu (đã cấp thẻ — chỉ Admin)" : "Xóa yêu cầu"} onClick={() => remove(r)}>🗑️</button>}
+                </td>
                 <td>
                   <div className="row" style={{ gap: 4 }}>
                     <input key={"c" + r.id + "|" + cardText(r.card)} className="input" style={{ padding: "5px 8px", width: 160 }}
