@@ -17,28 +17,34 @@ export default function Master({ currentUser, teams, refreshUser }) {
   const isLister = currentUser.role === "Lister";
   const canSelect = isAdmin || isLister;   // Lister tích chọn để đổi store
   const [storeModal, setStoreModal] = useState(false);
+  // Nhớ bộ lọc đã chọn (theo từng tài khoản, trên máy này). KHÔNG nhớ tháng: mở trang luôn vào tháng hiện tại.
+  const filterKey = `masterFilters.${currentUser.id}`;
+  const [saved] = useState(() => { try { return JSON.parse(localStorage.getItem(filterKey) || "{}") || {}; } catch { return {}; } });
   const [orders, setOrders] = useState([]);
   const [stores, setStores] = useState([]);
   const [statuses, setStatuses] = useState([]);
   const [statusColors, setStatusColors] = useState({});
   const [procStatuses, setProcStatuses] = useState([]);
   const [cancelReasons, setCancelReasons] = useState([]);
-  const [deadlineSort, setDeadlineSort] = useState("");   // "" | "asc" | "desc"
-  const [stateSort, setStateSort] = useState("");         // "" | "asc" | "desc"
-  const [cf, setCf] = useState({});                // per-column filters (combine like Google Sheets)
+  const [deadlineSort, setDeadlineSort] = useState(saved.deadlineSort || "");   // "" | "asc" | "desc"
+  const [stateSort, setStateSort] = useState(saved.stateSort || "");         // "" | "asc" | "desc"
+  const [cf, setCf] = useState(saved.cf || {});                // per-column filters (combine like Google Sheets)
   const [months, setMonths] = useState([]);
   const [activeMonth, setActiveMonth] = useState("");
   const [month, setMonth] = useState("");          // month being viewed
   const [lastClose, setLastClose] = useState(null);
   const [sel, setSel] = useState(new Set());
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(saved.q || "");
   const [importOpen, setImportOpen] = useState(false);
   const [updateMode, setUpdateMode] = useState(null);   // null | "order" | "process"
   const [exportCols, setExportCols] = useState(DEFAULT_EXPORT_KEYS);
   const [editing, setEditing] = useState(null);
   const [historyFor, setHistoryFor] = useState(null);
-  const [pinned, setPinned] = useState(true);
-  const [freezeCols, setFreezeCols] = useState(1);   // số cột ghim từ trái
+  const [pinned, setPinned] = useState(saved.pinned ?? true);
+  const [freezeCols, setFreezeCols] = useState(saved.freezeCols ?? 1);   // số cột ghim từ trái
+  useEffect(() => {
+    try { localStorage.setItem(filterKey, JSON.stringify({ cf, q, deadlineSort, stateSort, pinned, freezeCols })); } catch {}
+  }, [filterKey, cf, q, deadlineSort, stateSort, pinned, freezeCols]);
   const [colLefts, setColLefts] = useState([]);
   const tableRef = useRef(null);
   const [err, setErr] = useState("");
