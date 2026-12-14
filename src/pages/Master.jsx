@@ -15,6 +15,8 @@ import { fileToResizedDataUrl, imageFromPaste } from "../imageUtil.js";
 export default function Master({ currentUser, teams, refreshUser }) {
   const isAdmin = currentUser.role === "Admin";
   const isLister = currentUser.role === "Lister";
+  const canSelect = isAdmin || isLister;   // Lister tích chọn để đổi store
+  const [storeModal, setStoreModal] = useState(false);
   const [orders, setOrders] = useState([]);
   const [stores, setStores] = useState([]);
   const [statuses, setStatuses] = useState([]);
@@ -54,6 +56,22 @@ export default function Master({ currentUser, teams, refreshUser }) {
       setOrders(r.orders); lastSync.current = r.now || Date.now();
     } catch (e) { setErr(e.message); }
   }
+  // Lấy ngay các đơn vừa đổi (dùng cho poll 30s và sau khi import / sửa đơn / đổi store).
+  async function syncOrders() {
+    // DELTA: chỉ lấy đơn ĐÃ ĐỔI từ mốc trước → poll rất nhẹ.
+    const r = await api.get(`/api/orders?month=${encodeURIComponent(month)}&since=${lastSync.current}`);
+    lastSync.current = r.now || lastSync.current;
+    if (!r.orders || !r.orders.length) return;
+    const editingId = document.activeElement?.closest?.("tr[data-oid]")?.getAttribute("data-oid") || null;
+    setOrders((prev) => {
+      const byId = new Map(prev.map((o) => [o.id, o]));
+      for (const f of r.orders) {
+        if (editingId && String(f.id) === editingId && byId.has(f.id)) continue;
+        byId.set(f.id, f);
+      }
+      return [...byId.values()].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    });
+  }
   async function load() {
     try {
       setStores((await api.get("/api/stores")).stores);
@@ -82,19 +100,7 @@ export default function Master({ currentUser, teams, refreshUser }) {
       if (!lastSync.current) return;   // chưa tải xong lần đầu → KHÔNG poll (tránh full since=0 chồng chất → treo)
       if (++n % 20 === 0) { loadOrders(month); return; }   // ~10 phút tải lại đầy đủ
       try {
-        // DELTA: chỉ lấy đơn ĐÃ ĐỔI từ mốc trước → poll rất nhẹ.
-        const r = await api.get(`/api/orders?month=${encodeURIComponent(month)}&since=${lastSync.current}`);
-        lastSync.current = r.now || lastSync.current;
-        if (!r.orders || !r.orders.length) return;
-        const editingId = document.activeElement?.closest?.("tr[data-oid]")?.getAttribute("data-oid") || null;
-        setOrders((prev) => {
-          const byId = new Map(prev.map((o) => [o.id, o]));
-          for (const f of r.orders) {
-            if (editingId && String(f.id) === editingId && byId.has(f.id)) continue;
-            byId.set(f.id, f);
-          }
-          return [...byId.values()].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        });
+        await syncOrders();
       } catch {}
     }, 30000);
     return () => clearInterval(t);
@@ -385,12 +391,13 @@ export default function Master({ currentUser, teams, refreshUser }) {
   function toggleSel(id) {
     setSel((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
   }
-  const allSelected = filtered.length > 0 && filtered.every((o) => sel.has(o.id));
+  const selectable = filtered.filter((o) => o.canEdit !== false);   // Lister: bỏ qua đơn chỉ xem
+  const allSelected = selectable.length > 0 && selectable.every((o) => sel.has(o.id));
   function toggleAll() {
     setSel((p) => {
       const n = new Set(p);
-      if (filtered.length > 0 && filtered.every((o) => n.has(o.id))) filtered.forEach((o) => n.delete(o.id));
-      else filtered.forEach((o) => n.add(o.id));
+      if (selectable.length > 0 && selectable.every((o) => n.has(o.id))) selectable.forEach((o) => n.delete(o.id));
+      else selectable.forEach((o) => n.add(o.id));
       return n;
     });
   }
@@ -498,18 +505,19 @@ export default function Master({ currentUser, teams, refreshUser }) {
           🚫 <b>eBay đang chặn lấy ảnh</b> (trang "Pardon Our Interruption"). Đã tạm dừng hàng đợi ~{Math.ceil((imgQ.blockedSeconds || 0) / 60)} phút để tránh bị chặn nặng hơn — thử lại sau, hoặc dán link ảnh thủ công vào ô Ảnh.
         </div>
       )}
-      {err && <div style={{ color: "var(--red)", marginBottom: 10 }}>{err}</div>}
+      {err && <div style={{ color: err.startsWith("✓") ? "var(--green)" : "var(--red)", marginBottom: 10 }}>{err}</div>}
 
-      {isAdmin && sel.size > 0 && (
-        <div className="card" style={{ padding: 12, marginBottom: 12, display: "flex", alignItems: "center", gap: 10 }}>
-          <b>{sel.size}</b> đơn đã chọn — Chia cho:
-          {teams.map((t) => (
+      {canSelect && sel.size > 0 && (
+        <div className="card" style={{ padding: 12, marginBottom: 12, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <span><b>{sel.size}</b> đơn đã chọn{isAdmin && " — Chia cho:"}</span>
+          {isAdmin && teams.map((t) => (
             <Button key={t.id} sm variant="primary" onClick={() => divide(t.id)}>{t.name}</Button>
           ))}
-          <Button sm onClick={() => divide("")}>Bỏ chia</Button>
-          <Button sm onClick={moveSelectedToCurrent} title="Chuyển đơn tháng cũ sang tháng hiện tại để xử lý lại">📅 Đẩy sang {activeMonth}</Button>
+          {isAdmin && <Button sm onClick={() => divide("")}>Bỏ chia</Button>}
+          <Button sm onClick={() => setStoreModal(true)} title="Lỡ nhập đơn sai store → chuyển các đơn đã chọn sang store đúng">🏪 Đổi store</Button>
+          {isAdmin && <Button sm onClick={moveSelectedToCurrent} title="Chuyển đơn tháng cũ sang tháng hiện tại để xử lý lại">📅 Đẩy sang {activeMonth}</Button>}
           <div className="spacer" />
-          <Button sm variant="danger" onClick={bulkDelete}>🗑 Xóa đã chọn ({sel.size})</Button>
+          {isAdmin && <Button sm variant="danger" onClick={bulkDelete}>🗑 Xóa đã chọn ({sel.size})</Button>}
           <Button sm onClick={() => setSel(new Set())}>Bỏ chọn</Button>
         </div>
       )}
@@ -521,7 +529,7 @@ export default function Master({ currentUser, teams, refreshUser }) {
       <div className={"card" + (pinned ? " pinwrap" : "")} style={{ padding: 0, overflowX: "auto" }}>
         <table id="mtbl" ref={tableRef} className="tbl" style={{ minWidth: 1850, whiteSpace: "nowrap" }}>
           <thead><tr>
-            {isAdmin && <th><input type="checkbox" checked={allSelected} onChange={toggleAll} title="Chọn tất cả (đang lọc)" /></th>}
+            {canSelect && <th><input type="checkbox" checked={allSelected} onChange={toggleAll} title="Chọn tất cả (đang lọc)" /></th>}
             <th>Team</th><th>Store</th><th>ID Order</th>
             <th onClick={() => { setDeadlineSort(""); setStateSort((s) => s === "asc" ? "desc" : s === "desc" ? "" : "asc"); }}
               style={{ cursor: "pointer", whiteSpace: "nowrap", color: stateSort ? "var(--primary)" : undefined }}
@@ -543,7 +551,7 @@ export default function Master({ currentUser, teams, refreshUser }) {
             <th></th>
           </tr>
           <tr style={{ background: "#fbfcfd" }}>
-            {isAdmin && <td></td>}
+            {canSelect && <td></td>}
             <td>{fMulti("team", [{ v: "__none", l: "Chưa chia" }, ...teams.map((t) => ({ v: t.id, l: t.name }))])}</td>
             <td>{fMulti("store", stores.map((s) => ({ v: s, l: s })), true)}</td>
             <td>{fText("id", 110)}</td>
@@ -582,7 +590,7 @@ export default function Master({ currentUser, teams, refreshUser }) {
               const roBg = ro ? "#f8fafc" : undefined;
               return (
               <tr key={o.id} data-oid={o.id} style={{ background: rowColor || undefined, "--rowbg": rowColor || "#fff", boxShadow: o.urgent ? "inset 4px 0 0 0 var(--red)" : undefined }}>
-                {isAdmin && <td><input type="checkbox" checked={sel.has(o.id)} onChange={() => toggleSel(o.id)} /></td>}
+                {canSelect && <td><input type="checkbox" checked={sel.has(o.id)} disabled={ro} onChange={() => toggleSel(o.id)} /></td>}
                 <td>{isAdmin
                   ? <select className="input" style={{ padding: "4px 6px", minWidth: 90 }} value={o.team}
                       onChange={(e) => patch(o.id, { team: e.target.value })}>
@@ -728,7 +736,7 @@ export default function Master({ currentUser, teams, refreshUser }) {
               );
             })}
             {filtered.length === 0 && (
-              <tr><td colSpan={isAdmin ? 27 : 26} style={{ textAlign: "center", padding: 30 }} className="muted">
+              <tr><td colSpan={canSelect ? 27 : 26} style={{ textAlign: "center", padding: 30 }} className="muted">
                 Chưa có đơn nào. Bấm <b>Import eBay</b> để đổ đơn vào.
               </td></tr>
             )}
@@ -739,7 +747,16 @@ export default function Master({ currentUser, teams, refreshUser }) {
 
       {importOpen && (
         <ImportModal currentUser={currentUser} stores={stores}
-          onClose={() => setImportOpen(false)} onDone={() => { setImportOpen(false); load(); setPolling(12); refreshUser?.(); }} />
+          onClose={() => { setImportOpen(false); syncOrders().catch(() => {}); }} onDone={() => { setImportOpen(false); load(); syncOrders().catch(() => {}); setPolling(12); refreshUser?.(); }} />
+      )}
+      {storeModal && (
+        <Modal title="Đổi store cho đơn đã chọn" onClose={() => setStoreModal(false)}
+          footer={<Button onClick={() => setStoreModal(false)}>Đóng</Button>}>
+          <div style={{ marginBottom: 10 }}><b>{sel.size}</b> đơn đã chọn, đang ở store: {storeSummary(orders.filter((o) => sel.has(o.id)))}</div>
+          <StoreChanger ids={[...sel]} currentUser={currentUser} stores={stores}
+            onChanged={(msg) => { setStoreModal(false); setSel(new Set()); syncOrders().catch(() => {}); setErr(msg); setTimeout(() => setErr(""), 5000); }} />
+          <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>Đơn nhiều sản phẩm sẽ đổi cả đơn. Chỉ đổi store — người nhận, thẻ, trạng thái giữ nguyên.</div>
+        </Modal>
       )}
       {updateMode && (
         <UpdateImportModal mode={updateMode} onClose={() => setUpdateMode(null)}
@@ -747,7 +764,7 @@ export default function Master({ currentUser, teams, refreshUser }) {
       )}
       {editing && (
         <OrderModal order={editing} currentUser={currentUser} stores={stores}
-          onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); refreshUser?.(); }} />
+          onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); syncOrders().catch(() => {}); refreshUser?.(); }} />
       )}
       {historyFor && (
         <HistoryModal orderId={historyFor.id} orderLabel={historyFor.orderNo} onClose={() => setHistoryFor(null)} />
@@ -810,6 +827,44 @@ function DeadlinePicker({ value, onChange }) {
   );
 }
 
+// "Ha US 1 (12), Ha US 2 (3)"
+function storeSummary(list) {
+  const n = {};
+  for (const o of list) n[o.store || "(trống)"] = (n[o.store || "(trống)"] || 0) + 1;
+  return Object.entries(n).sort((a, b) => b[1] - a[1]).map(([s, c]) => `${s} (${c})`).join(", ") || "—";
+}
+
+// Chọn store đúng + nút đổi store cho danh sách đơn (dùng ở thanh chọn đơn và kết quả import).
+function StoreChanger({ ids, currentUser, stores, fixedStore = "", onChanged }) {
+  const options = currentUser.role === "Admin" ? stores : stores.filter((s) => (currentUser.storeNames || []).includes(s));
+  const [picked, setPicked] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const store = fixedStore || picked;
+  async function run() {
+    if (!store) { setErr("Chọn store đúng trước"); return; }
+    setBusy(true); setErr("");
+    try {
+      const r = await api.post("/api/orders/change-store", { ids, store });
+      onChanged(`✓ Đã đổi ${r.changed} dòng đơn sang store ${r.store}.${r.denied ? ` ${r.denied} đơn không đổi được vì thuộc store bạn không quản lý.` : ""}`, r);
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  }
+  return (
+    <div>
+      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+        {!fixedStore && (
+          <select className="input" style={{ maxWidth: 240 }} value={picked} onChange={(e) => setPicked(e.target.value)} aria-label="Store đúng">
+            <option value="">— chọn store đúng —</option>
+            {options.map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
+        )}
+        <Button variant="primary" disabled={busy || !store} onClick={run}>{busy ? "Đang đổi…" : fixedStore ? `Chuyển ${ids.length} đơn sang ${fixedStore}` : `Đổi store ${ids.length} đơn`}</Button>
+      </div>
+      {err && <div style={{ color: "var(--red)", marginTop: 6 }}>{err}</div>}
+    </div>
+  );
+}
+
 function ImportModal({ currentUser, stores, onClose, onDone }) {
   const isAdmin = currentUser.role === "Admin";
   const myStores = isAdmin ? stores : (currentUser.storeNames || []);
@@ -818,6 +873,8 @@ function ImportModal({ currentUser, stores, onClose, onDone }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [result, setResult] = useState(null);
+  const [fixMsg, setFixMsg] = useState("");     // đổi store cho đơn vừa nhập
+  const [moveMsg, setMoveMsg] = useState("");   // chuyển đơn trùng đang nằm ở store khác
 
   function onFile(e) {
     const file = e.target.files[0]; if (!file) return;
@@ -846,7 +903,7 @@ function ImportModal({ currentUser, stores, onClose, onDone }) {
   return (
     <Modal title="Import đơn từ file eBay" onClose={onClose}
       footer={result
-        ? <Button variant="primary" onClick={onDone}>Xong</Button>
+        ? <Button variant={fixMsg || moveMsg || !result.otherStore?.length ? "primary" : ""} onClick={onDone}>Xong</Button>
         : <>
             <Button onClick={onClose}>Hủy</Button>
             <Button variant="primary" disabled={busy || !parsed} onClick={doImport}>
@@ -858,6 +915,23 @@ function ImportModal({ currentUser, stores, onClose, onDone }) {
           <div className="badge green" style={{ marginBottom: 10 }}>Import xong ✓</div>
           <div>Thêm mới: <b>{result.inserted}</b> · Trùng đã bỏ qua: <b>{result.duplicates}</b> · Dòng lỗi: {result.skipped}</div>
           <div className="muted" style={{ marginTop: 6 }}>Tổng dòng đọc: {result.total} · Store: {store}</div>
+          {(result.otherStore?.length > 0 || moveMsg) && (
+            <div className="card" style={{ padding: 10, marginTop: 12, background: "#fff7e6", borderColor: "#f5c26b" }}>
+              {moveMsg ? <span style={{ color: "var(--green)" }}>{moveMsg}</span> : <>
+                <div style={{ marginBottom: 8 }}>⚠ <b>{result.otherStore.length}</b> đơn trong file đã có sẵn nhưng đang nằm ở store khác: {storeSummary(result.otherStore)}. Nếu lần trước nhập nhầm store, bấm để chuyển:</div>
+                <StoreChanger ids={result.otherStore.map((x) => x.id)} currentUser={currentUser} stores={stores} fixedStore={store} onChanged={setMoveMsg} />
+              </>}
+            </div>
+          )}
+          {result.otherStoreLocked > 0 && <div className="muted" style={{ marginTop: 8 }}>{result.otherStoreLocked} đơn trong file đang ở store bạn không quản lý — nếu sai store, nhờ Admin đổi.</div>}
+          {result.insertedIds?.length > 0 && (
+            <div style={{ borderTop: "1px solid var(--border)", marginTop: 12, paddingTop: 10 }}>
+              {fixMsg ? <span style={{ color: "var(--green)" }}>{fixMsg}</span> : <>
+                <div className="muted" style={{ marginBottom: 6 }}>Lỡ chọn sai store? Đổi store cho {result.insertedIds.length} đơn vừa nhập:</div>
+                <StoreChanger ids={result.insertedIds} currentUser={currentUser} stores={stores} onChanged={setFixMsg} />
+              </>}
+            </div>
+          )}
         </div>
       ) : (
         <>
@@ -985,6 +1059,7 @@ function OrderModal({ order, currentUser, stores, onClose, onSaved }) {
   const isAdmin = currentUser.role === "Admin";
   const isLister = currentUser.role === "Lister";
   const myStores = isAdmin ? stores : (currentUser.storeNames || []);
+  const canChangeStore = isAdmin || isLister;
   // Field CHUNG cho cả đơn (mọi sản phẩm dùng chung).
   const [shared, setShared] = useState({
     id: order.id || "", store: order.store || (myStores[0] || ""),
@@ -1007,6 +1082,7 @@ function OrderModal({ order, currentUser, stores, onClose, onSaved }) {
     try {
       if (isNew) await api.post("/api/orders", { ...shared, items });
       else await api.put(`/api/orders/${order.id}`, { ...shared, ...items[0] });
+      if (!isNew && canChangeStore && shared.store !== (order.store || "")) await api.post("/api/orders/change-store", { ids: [order.id], store: shared.store });
       onSaved();
     } catch (e) { setErr(e.message); }
   }
@@ -1056,6 +1132,15 @@ function OrderModal({ order, currentUser, stores, onClose, onSaved }) {
             </datalist>
           </div>
         </>
+      )}
+      {!isNew && canChangeStore && (
+        <div className="field">
+          <label className="label">Store</label>
+          <select className="input" value={shared.store} onChange={(e) => upS("store", e.target.value)}>
+            {[...new Set([order.store || "", ...(isAdmin ? stores : stores.filter((s) => myStores.includes(s)))])].map((s) => <option key={s} value={s}>{s || "— chưa có —"}</option>)}
+          </select>
+          {shared.store !== (order.store || "") && <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Sẽ chuyển cả đơn {order.orderNo} từ "{order.store}" sang "{shared.store}".</div>}
+        </div>
       )}
       <Input label="SĐT khách" value={shared.custPhone} onChange={(e) => upS("custPhone", e.target.value)} />
       <div className="field">

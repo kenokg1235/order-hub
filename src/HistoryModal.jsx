@@ -6,7 +6,7 @@ import { Modal, Button, Badge } from "./ui.jsx";
 const FIELD_LABELS = {
   size: "Size", color: "Màu", profit: "Profit", deadline: "Thời hạn",
   masterStatus: "Trạng thái tổng", masterNote: "Note tổng", cancelReason: "Lý do Cancel",
-  team: "Team", address: "Địa chỉ", custPhone: "SĐT khách", qty: "SL", product: "Sản phẩm", link: "Link",
+  team: "Team", store: "Store", address: "Địa chỉ", custPhone: "SĐT khách", qty: "SL", product: "Sản phẩm", link: "Link",
   note1: "Note 1", note2: "Note 2", note3: "Note 3", note4: "Note 4", claimedBy: "Người nhận",
   card: "Thẻ", amount: "Số tiền", tracking: "Tracking", orderNumber: "Order#",
   email: "Email", phone: "Phone", zip: "Zip", processStatus: "TT xử lý",

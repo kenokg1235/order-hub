@@ -607,9 +607,12 @@ app.post("/api/orders/import", requireAuth, (req, res) => {
   const stmt = db.prepare(`
     INSERT INTO orders (id,order_no,line_key,store,address,cust_phone,qty,product,image,link,size,color,profit,deadline,master_note,listed_by,raw,period,created_at,updated_at)
     VALUES (@id,@orderNo,@lineKey,@store,@address,@custPhone,@qty,@product,@image,@link,@size,@color,@profit,@deadline,@masterNote,@listedBy,@raw,@period,@createdAt,@now)`);
-  const existsLineKey = db.prepare("SELECT 1 FROM orders WHERE line_key=?");
+  const existsLineKey = db.prepare("SELECT id, store, listed_by FROM orders WHERE line_key=?");
   const existsId = db.prepare("SELECT 1 FROM orders WHERE id=?");
   let inserted = 0, duplicates = 0, skipped = 0;
+  const insertedIds = [];
+  // Đơn trong file ĐÃ có nhưng đang nằm ở store khác (lần trước nhập nhầm store) → trang import gợi ý chuyển.
+  const otherStore = []; let otherStoreLocked = 0;
   const seenInFile = new Set();
   const newIds = [];
   const tx = db.transaction((list) => {
@@ -624,7 +627,15 @@ app.post("/api/orders/import", requireAuth, (req, res) => {
       const lineKey = `${orderNo}||${itemNo}||${variation}`;     // unique per product line of an order
       if (seenInFile.has(lineKey)) { duplicates++; continue; }   // same line twice in this file
       seenInFile.add(lineKey);
-      if (existsLineKey.get(lineKey)) { duplicates++; continue; } // this exact line already imported
+      const dup = existsLineKey.get(lineKey);
+      if (dup) {   // this exact line already imported
+        duplicates++;
+        if (dup.store !== store) {
+          if (canTouchStore(req.user, dup.store) && canSeeOrder(req.user, dup)) otherStore.push({ id: dup.id, store: dup.store });
+          else otherStoreLocked++;
+        }
+        continue;
+      }
       // Unique internal id: orderNo for the first line, orderNo-2/-3… for extra products.
       let id = orderNo, n = 2;
       while (existsId.get(id)) id = `${orderNo}-${n++}`;
@@ -635,14 +646,45 @@ app.post("/api/orders/import", requireAuth, (req, res) => {
         masterNote: r.masterNote || "", listedBy: req.user.id,
         raw: JSON.stringify(r.raw || {}), period, createdAt, now,
       });
-      inserted++;
+      inserted++; insertedIds.push(id);
       if (itemNo && /^\d{6,}$/.test(itemNo)) newIds.push({ id, it: itemNo, sz: variation });   // chỉ fetch ảnh eBay khi là item number thật (toàn số)
     }
   });
   tx(rows);
   if (inserted) refreshAggsForOrders([...seenInFile].map((k) => k.split("||")[0]));
   for (const { id, it, sz } of newIds) enqueueImage(id, it, sz);   // cover-image fetch (theo biến thể) for new orders only
-  res.json({ ok: true, inserted, duplicates, skipped, total: rows.length });
+  res.json({ ok: true, inserted, duplicates, skipped, total: rows.length, insertedIds, otherStore, otherStoreLocked });
+});
+
+// ĐỔI STORE khi lỡ nhập đơn sai store (Admin: mọi store; Lister: cả store cũ lẫn store mới đều phải là store mình quản lý).
+// Đơn nhiều sản phẩm → đổi cả đơn (mọi dòng cùng mã đơn đang ở store cũ). Chỉ đổi store: người nhận, thẻ, trạng thái giữ nguyên.
+app.post("/api/orders/change-store", requireAuth, (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? [...new Set(req.body.ids.map(String))] : [];
+  const store = String(req.body?.store || "").trim();
+  if (!["Admin", "Lister"].includes(req.user.role)) return res.status(403).json({ error: "Không có quyền" });
+  if (!ids.length) return res.status(400).json({ error: "Chưa chọn đơn" });
+  if (!db.prepare("SELECT 1 FROM stores WHERE name=?").get(store)) return res.status(400).json({ error: "Chưa chọn store hoặc store không tồn tại" });
+  if (!canTouchStore(req.user, store)) return res.status(403).json({ error: "Bạn không quản lý store này, nhờ Admin đổi giúp" });
+  const byId = db.prepare("SELECT * FROM orders WHERE id=?");
+  const lines = db.prepare("SELECT * FROM orders WHERE order_no=? AND store=?");
+  const upd = db.prepare("UPDATE orders SET store=?, updated_at=? WHERE id=?");
+  const updClaw = db.prepare("UPDATE salary_clawbacks SET store=? WHERE order_id=?");
+  const now = Date.now();
+  let changed = 0, denied = 0;
+  db.transaction(() => {
+    for (const id of ids) {
+      const o = byId.get(id);
+      if (!o || o.store === store) continue;   // đã đổi theo dòng khác cùng đơn / vốn đúng store
+      if (!canTouchStore(req.user, o.store) || !canSeeOrder(req.user, o)) { denied++; continue; }
+      for (const l of (o.order_no ? lines.all(o.order_no, o.store) : [o])) {
+        logChange(req.user, "order", l.id, l.id, "store", l.store, store);
+        upd.run(store, now, l.id); updClaw.run(store, l.id);
+        changed++;
+      }
+    }
+  })();
+  if (changed) _ordersFullCache = {};
+  res.json({ ok: true, changed, denied, store });
 });
 
 // Import CẬP NHẬT (Admin): khớp đơn theo Hub ID (đúng từng dòng) hoặc Mã đơn (order_no → mọi dòng của đơn),
