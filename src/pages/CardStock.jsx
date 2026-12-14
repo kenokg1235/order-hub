@@ -493,6 +493,7 @@ function AutoConfig() {
           <div className="muted" style={{ fontSize: 12, margin: "8px 0" }}>
             Yêu cầu thẻ có ghi bang (vd "Texas 78253") → app lấy thẻ trống trong <b>🤖 Kho auto cấp</b> cùng bang, ưu tiên zip gần nhất.
             Thẻ ở <b>📦 Kho lưu trữ</b> không bao giờ tự cấp. Bỏ tích nhân viên nào thì yêu cầu của người đó phải cấp tay.
+            Cấp xong, trạng thái tự đổi sang <b>Đã cấp</b>. Hết thẻ bang đó → không cấp, trạng thái giữ nguyên và báo Telegram cho Admin + người mua thẻ <b>15 phút/lần</b> tới khi được xử lý.
           </div>
           <div className="row" style={{ gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
             <input className="input" style={{ width: 180, padding: "4px 8px" }} value={q} placeholder="Tìm nhân viên…" onChange={(e) => setQ(e.target.value)} />

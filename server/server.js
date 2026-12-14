@@ -26,7 +26,7 @@ import {
   publicUser, requireAuth, requireAdmin, allowedStores,
 } from "./auth.js";
 import { registerSalaryRoutes } from "./salary.js";
-import { US_STATES, stateFromZip, readStateZip, stateZipText, expandStateZip, fixStateByZip } from "./us-states.js";
+import { US_STATES, stateFromZip, readStateZip, stateZipText, expandStateZip, fixStateByZip, stateName } from "./us-states.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -2076,6 +2076,8 @@ function pickStockCard(state, zip) {
   free.sort((a, b) => dist(a) - dist(b) || a.c.created_at - b.c.created_at);
   return free[0].c;
 }
+// Trạng thái ghi vào yêu cầu khi tự cấp xong (lấy đúng chữ đang khai trong Cấu hình nếu có).
+const issuedStatus = () => (getSetting("cardStatuses", []) || []).find((s) => String(s).trim().toLowerCase() === "đã cấp") || "Đã cấp";
 // Quét yêu cầu CHƯA có thẻ (cũ nhất trước) → cấp thẻ kho phù hợp. Gọi khi có yêu cầu mới / sửa nội dung / thêm thẻ kho.
 function autoAssignCards() {
   if (!autoAssignEnabled()) return 0;
@@ -2091,8 +2093,8 @@ function autoAssignCards() {
     const now = Date.now();
     const note = `🤖 Tự cấp từ kho (${c.state_zip || state}) cho yêu cầu ${state}${zip ? " " + zip : ""}`;
     db.transaction(() => {
-      db.prepare("UPDATE card_requests SET card_value=?, admin_note=CASE WHEN COALESCE(admin_note,'')='' THEN ? ELSE admin_note || ' | ' || ? END, updated_at=? WHERE id=? AND COALESCE(card_value,'')=''")
-        .run(c.card_value, note, note, now, r.id);
+      db.prepare("UPDATE card_requests SET card_value=?, status=?, admin_note=CASE WHEN COALESCE(admin_note,'')='' THEN ? ELSE admin_note || ' | ' || ? END, updated_at=? WHERE id=? AND COALESCE(card_value,'')=''")
+        .run(c.card_value, issuedStatus(), note, note, now, r.id);
       db.prepare("UPDATE card_stock SET recipient=?, assigned_at=? WHERE id=?").run(r.requester_name, now, c.id);
     })();
     notify([r.requester_id], "card-issued", `✅ Thẻ đã được tự cấp từ kho cho yêu cầu "${String(r.content || "").slice(0, 40)}" (xem ở mục Yêu cầu thẻ).`);
@@ -2102,6 +2104,46 @@ function autoAssignCards() {
   return n;
 }
 const runAutoAssign = () => { try { return autoAssignCards(); } catch (e) { console.error("autoAssignCards", e); return 0; } };
+
+// ── BÁO HẾT THẺ qua Telegram, 15 phút/lần, tới khi hết yêu cầu bị thiếu thẻ ──
+// Chỉ báo yêu cầu đáng lẽ được tự cấp (đang bật, nhân viên được tự cấp, đọc được bang) mà Kho auto không còn thẻ bang đó.
+// Admin nhận tất cả; người mua thẻ chỉ nhận yêu cầu của team mình (và không nhận team đã tắt thông báo).
+function outOfCardTick() {
+  if (!autoAssignEnabled()) return;
+  const tg = getTelegram(); if (!tg.enabled || !tg.botToken) return;
+  runAutoAssign();   // kho vừa có thẻ thì cấp trước, còn thiếu mới báo
+  const off = autoCardOffUsers(), byUser = new Map();
+  for (const r of db.prepare("SELECT * FROM card_requests WHERE COALESCE(card_value,'')='' AND COALESCE(status,'')='' ORDER BY created_at ASC").all()) {
+    if (off.has(r.requester_id)) continue;
+    const { state, zip } = parseStateZipText(r.content);
+    if (!state || pickStockCard(state, zip)) continue;
+    const teams = userTeams(r.requester_id);
+    for (const uid of cardManagersForRequester(r.requester_id)) {
+      const u = db.prepare("SELECT telegram_chat_id, muted_teams FROM users WHERE id=?").get(uid);
+      if (!u?.telegram_chat_id) continue;
+      const muted = JSON.parse(u.muted_teams || "[]");
+      if (teams.length && teams.every((t) => muted.includes(t))) continue;
+      if (!byUser.has(uid)) byUser.set(uid, { chat: u.telegram_chat_id, states: {} });
+      const st = byUser.get(uid).states;
+      (st[state] || (st[state] = [])).push(`${r.requester_name}${zip ? " " + zip : ""}`);
+    }
+  }
+  if (!byUser.size) return;
+  const stored = {};   // thẻ cùng bang còn nằm ở Kho lưu trữ → gợi ý chuyển sang Kho auto
+  for (const c of db.prepare("SELECT state_zip FROM card_stock WHERE COALESCE(recipient,'')='' AND card_value!='' AND COALESCE(pool,'store')!='auto'").all()) {
+    const s = parseStateZipText(c.state_zip).state; if (s) stored[s] = (stored[s] || 0) + 1;
+  }
+  const sentTo = new Set();
+  for (const { chat, states } of byUser.values()) {
+    if (sentTo.has(chat)) continue;   // 2 tài khoản chung 1 Telegram → gửi 1 lần
+    sentTo.add(chat);
+    const list = Object.entries(states).sort((a, b) => b[1].length - a[1].length);
+    const total = list.reduce((n, [, w]) => n + w.length, 0);
+    const lines = list.map(([s, w]) => `• ${stateName(s)}: ${w.length} yêu cầu (${w.slice(0, 5).join(", ")}${w.length > 5 ? "…" : ""})${stored[s] ? ` — Kho lưu trữ còn ${stored[s]} thẻ` : ""}`);
+    sendTelegram(chat, `⚠️ HẾT THẺ trong Kho auto cấp — ${total} yêu cầu đang chờ:\n${lines.join("\n")}`);
+  }
+}
+setInterval(() => { try { outOfCardTick(); } catch (e) { console.error("outOfCardTick", e); } }, 15 * 60 * 1000);
 
 // ── Kho thẻ (card_stock): thẻ Admin/người mua nhập sẵn, mã hóa; ghim tên người nhận khi giao ──
 const isCardManager = (u) => u.role === "Admin" || u.canCardStock;   // Admin hoặc người được Admin cấp quyền Kho thẻ
