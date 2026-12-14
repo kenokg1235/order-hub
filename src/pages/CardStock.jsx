@@ -4,7 +4,7 @@ import { Button, Badge } from "../ui.jsx";
 import { useFormulaBar } from "../useFormulaBar.jsx";
 import { useCardDecrypt } from "../useLanKey.js";
 import { prepareCardForSave, readCardText, isEncrypted, onLanKeyChange, lanKeyReady } from "../cardKeyLan.js";
-import { findStateZip, stateFromZip, stateName, stateZipText } from "../../server/us-states.js";
+import { US_STATES, findStateZip, stateFromZip, stateName, stateZipText } from "../../server/us-states.js";
 
 // Bang + zip đọc từ nội dung thẻ (bang theo zip); không đọc chắc được → "".
 const stateZipOfCard = async (card) => stateZipText(findStateZip(await readCardText(card)));
@@ -399,7 +399,22 @@ function StateStats({ stockRev }) {
     return () => clearInterval(t);
   }, [open]);
 
-  const states = (data?.states || []).filter((s) => !q.trim() || s.state.includes(q.trim().toUpperCase()) || s.zips.some((z) => z.zip.startsWith(q.trim())));
+  // Khoảng cách tối đa khi tự cấp thẻ, riêng từng bang (dặm). Để trống = không giới hạn.
+  const [allStates, setAllStates] = useState(false);
+  const [saved, setSaved] = useState("");
+  async function saveMiles(state, el) {
+    const v = el.value.trim(), cur = String(data.maxMiles?.[state] || "");
+    if (v === cur) return;
+    try {
+      const r = await api.put("/api/card-stock/max-miles", { state, miles: v });
+      setData((d) => ({ ...d, maxMiles: r.maxMiles })); setErr("");
+      setSaved(`✓ ${stateName(state)}: ${r.maxMiles[state] ? `tối đa ${r.maxMiles[state]} dặm` : "không giới hạn khoảng cách"}.${r.autoAssigned ? ` Tự cấp ${r.autoAssigned} thẻ cho yêu cầu đang chờ.` : ""}`);
+    } catch (e) { el.value = cur; setSaved(""); setErr(e.message); }
+  }
+  const withOrders = data?.states || [];
+  const rows = !allStates ? withOrders : [...withOrders, ...Object.keys(US_STATES).filter((c) => !withOrders.some((s) => s.state === c)).sort()
+    .map((c) => ({ state: c, count: 0, freeCards: null, zips: [] }))];
+  const states = rows.filter((s) => !q.trim() || s.state.includes(q.trim().toUpperCase()) || stateName(s.state).toLowerCase().includes(q.trim().toLowerCase()) || s.zips.some((z) => z.zip.startsWith(q.trim())));
   const allOpen = states.length > 0 && states.every((s) => expanded[s.state]);
   const freeBadge = (n) => n > 0
     ? <span className="badge green" title="Thẻ trong kho còn trống (chưa ghim người nhận) cùng vùng">{n} thẻ</span>
@@ -416,6 +431,9 @@ function StateStats({ stockRev }) {
         {open && <>
           <input className="input" style={{ width: 150, padding: "4px 8px" }} value={q} placeholder="Tìm bang / zip…" onChange={(e) => setQ(e.target.value)} />
           <Button sm onClick={() => setExpanded(allOpen ? {} : Object.fromEntries(states.map((s) => [s.state, true])))}>{allOpen ? "Thu gọn hết" : "Mở hết"}</Button>
+          <label className="row" style={{ gap: 5, fontSize: 13, cursor: "pointer" }} title="Hiện cả bang không có đơn để đặt khoảng cách">
+            <input type="checkbox" checked={allStates} onChange={(e) => setAllStates(e.target.checked)} /> Đủ 51 bang
+          </label>
           <Button sm onClick={load} title="Tải lại">⟳</Button>
         </>}
       </div>
@@ -423,7 +441,9 @@ function StateStats({ stockRev }) {
         <div className="muted" style={{ fontSize: 12, padding: "8px 16px 0" }}>
           Đơn <b>chưa xử lý</b> = chưa Đã Up / Đã Cancel và chưa có <b>Trạng thái xử lý</b>. Bang/Zip lấy từ Address của đơn. Bấm vào một bang để xem Zip code.
           Cột <b>Thẻ kho trống</b> đếm thẻ chưa giao có Bang + Zip trùng.
+          <br />Cột <b>Cấp thẻ xa tối đa</b>: thẻ cùng bang nhưng cách zip yêu cầu xa hơn số dặm này thì không tự cấp và báo thiếu thẻ. <b>Để trống = không giới hạn.</b> Khoảng cách là ước lượng theo vùng 3 số đầu zip (1 dặm ≈ 1,6 km).
         </div>
+        {saved && <div style={{ color: "var(--green)", padding: "8px 16px 0", fontSize: 13 }}>{saved}</div>}
         {err && <div style={{ color: "var(--red)", padding: "8px 16px" }}>{err}</div>}
         {!data && !err && <div className="muted" style={{ padding: 16 }}>Đang tải…</div>}
         {data && (
@@ -434,6 +454,7 @@ function StateStats({ stockRev }) {
                 <th style={{ textAlign: "right", width: 110 }}>Số đơn</th>
                 <th style={{ textAlign: "right", width: 110 }}>Số zip</th>
                 <th style={{ textAlign: "right", width: 130 }}>Thẻ kho trống</th>
+                <th style={{ textAlign: "right", width: 170 }}>Cấp thẻ xa tối đa (dặm)</th>
               </tr></thead>
               <tbody>
                 {states.map((s) => (
@@ -443,7 +464,13 @@ function StateStats({ stockRev }) {
                       <td style={{ fontWeight: 700 }}>{expanded[s.state] ? "▾" : "▸"} {s.state}</td>
                       <td style={{ textAlign: "right", fontWeight: 700 }}>{s.count}</td>
                       <td style={{ textAlign: "right" }} className="muted">{s.zips.length}</td>
-                      <td style={{ textAlign: "right" }}>{freeBadge(s.freeCards)}</td>
+                      <td style={{ textAlign: "right" }}>{s.freeCards == null ? "" : freeBadge(s.freeCards)}</td>
+                      <td style={{ textAlign: "right", cursor: "default" }} onClick={(e) => e.stopPropagation()}>
+                        {US_STATES[s.state] && <input key={s.state + "|" + (data.maxMiles?.[s.state] || "")} className="input" inputMode="numeric" aria-label={"Khoảng cách tối đa " + s.state}
+                          style={{ width: 130, padding: "4px 8px", textAlign: "right", fontWeight: data.maxMiles?.[s.state] ? 700 : 400 }}
+                          defaultValue={data.maxMiles?.[s.state] || ""} placeholder="không giới hạn"
+                          onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} onBlur={(e) => saveMiles(s.state, e.currentTarget)} />}
+                      </td>
                     </tr>
                     {expanded[s.state] && s.zips.map((z) => (
                       <tr key={s.state + z.zip} style={{ fontSize: 13 }}>
@@ -451,11 +478,12 @@ function StateStats({ stockRev }) {
                         <td style={{ textAlign: "right" }}>{z.count}</td>
                         <td></td>
                         <td style={{ textAlign: "right" }}>{freeBadge(z.freeCards)}</td>
+                        <td></td>
                       </tr>
                     ))}
                   </React.Fragment>
                 ))}
-                {states.length === 0 && <tr><td colSpan={4} className="muted" style={{ textAlign: "center", padding: 16 }}>{data.total === 0 ? "Không có đơn nào chưa xử lý 🎉" : "Không có bang/zip khớp"}</td></tr>}
+                {states.length === 0 && <tr><td colSpan={5} className="muted" style={{ textAlign: "center", padding: 16 }}>{data.total === 0 ? "Không có đơn nào chưa xử lý 🎉" : "Không có bang/zip khớp"}</td></tr>}
               </tbody>
             </table>
           </div>
@@ -491,7 +519,7 @@ function AutoConfig() {
       {open && (
         <div style={{ padding: "0 16px 12px", borderTop: "1px solid var(--border)" }}>
           <div className="muted" style={{ fontSize: 12, margin: "8px 0" }}>
-            Yêu cầu thẻ có ghi bang (vd "Texas 78253") → app lấy thẻ trống trong <b>🤖 Kho auto cấp</b> cùng bang, ưu tiên zip gần nhất.
+            Yêu cầu thẻ có ghi bang (vd "Texas 78253") → app lấy thẻ trống trong <b>🤖 Kho auto cấp</b> cùng bang, ưu tiên zip gần nhất. Muốn chặn thẻ quá xa, đặt số dặm từng bang ở mục <b>📍 Đơn chưa xử lý theo bang</b>.
             Thẻ ở <b>📦 Kho lưu trữ</b> không bao giờ tự cấp. Bỏ tích nhân viên nào thì yêu cầu của người đó phải cấp tay.
             Cấp xong, trạng thái tự đổi sang <b>Đã cấp</b>. Hết thẻ bang đó → không cấp, trạng thái giữ nguyên và báo Telegram cho Admin + người có quyền Kho thẻ <b>15 phút/lần</b> tới khi được xử lý.
           </div>

@@ -44,6 +44,7 @@ export default function Cards({ currentUser }) {
   const [page, setPage] = useState(1);
   const PER_PAGE = 100;
   const [err, setErr] = useState("");
+  const [info, setInfo] = useState("");
   const { cellProps, Bar, close } = useFormulaBar();
   // Tắt key / khóa thẻ → đóng thanh công thức ngay (không để lộ số thẻ vừa xem).
   useEffect(() => onLanKeyChange(() => { if (!lanKeyReady()) close(); }), []);
@@ -137,10 +138,15 @@ export default function Cards({ currentUser }) {
     const what = `${r.code} — ${r.content || "(trống)"} — ${r.requesterName}`;
     const used = r.stats?.orders?.length || 0;
     if (!confirm(r.card
-      ? `⚠ Yêu cầu này ĐÃ CẤP THẺ${used ? ` và thẻ đã dùng cho ${used} đơn` : ""}:\n${what}\n\nXóa thì thẻ không còn trong Mua thẻ và không được tính vào thống kê thẻ của nhân viên. Không hoàn tác được.\n\nVẫn xóa?`
+      ? `⚠ Yêu cầu này ĐÃ CẤP THẺ${used ? ` và thẻ đã dùng cho ${used} đơn` : ""}:\n${what}\n\nXóa thì thẻ không còn trong Mua thẻ và không được tính vào thống kê thẻ của nhân viên. Thẻ lấy từ Kho thẻ mà chưa dùng thì tự trả về kho; thẻ đã dùng hoặc lỗi thì không. Không hoàn tác được.\n\nVẫn xóa?`
       : `Xóa yêu cầu này? Không hoàn tác được.\n${what}`)) return;
-    setErr("");
-    try { await api.del(`/api/card-requests/${r.id}${r.card ? "" : "?onlyEmpty=1"}`); setReqs((p) => p.filter((x) => x.id !== r.id)); }
+    setErr(""); setInfo("");
+    try {
+      const d = await api.del(`/api/card-requests/${r.id}${r.card ? "" : "?onlyEmpty=1"}`); setReqs((p) => p.filter((x) => x.id !== r.id));
+      setInfo(`✓ Đã xóa ${r.code}.${d.stock === "returned" ? ` Thẻ đã trả về Kho thẻ${d.reassigned ? " và được tự cấp ngay cho yêu cầu khác đang chờ" : ""}.`
+        : d.stock === "used" ? " Thẻ đã dùng hoặc lỗi nên không trả về kho." : d.stock === "none" ? " Thẻ này không lấy từ Kho thẻ nên không có gì để trả." : ""}`);
+      if (d.reassigned) load();
+    }
     catch (e) { setErr(e.message); load(); }
   }
   // Cấp/sửa thẻ: số thật → mã hóa trong trình duyệt; mã đã có → giữ nguyên; không khóa → báo lỗi.
@@ -181,6 +187,7 @@ export default function Cards({ currentUser }) {
         {activeFilters > 0 && <Button sm onClick={clearFilters}>✕ Xóa lọc ({activeFilters})</Button>}
       </div>
       {err && <div style={{ color: "var(--red)", marginBottom: 10 }}>{err}</div>}
+      {info && <div style={{ color: "var(--green)", marginBottom: 10 }}>{info}</div>}
 
       <Bar />
 

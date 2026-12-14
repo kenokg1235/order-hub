@@ -27,6 +27,7 @@ import {
 } from "./auth.js";
 import { registerSalaryRoutes } from "./salary.js";
 import { US_STATES, stateFromZip, readStateZip, stateZipText, expandStateZip, fixStateByZip, stateName } from "./us-states.js";
+import { zipMiles } from "./zip-distance.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -2032,10 +2033,28 @@ app.delete("/api/card-requests/:id", requireAuth, blockLister, (req, res) => {
   // Admin can always delete.
   if (r.card_value && req.user.role !== "Admin")
     return res.status(409).json({ error: "Đã cấp thẻ — không thể xóa (giữ lại để đối chiếu)" });
-  db.prepare("DELETE FROM card_requests WHERE id=?").run(r.id);
+  const stock = db.transaction(() => {
+    db.prepare("DELETE FROM card_requests WHERE id=?").run(r.id);
+    return returnCardToStock(r);
+  })();
   _cardReqCache = {};
-  res.json({ ok: true });
+  const reassigned = stock === "returned" ? runAutoAssign() : 0;   // thẻ vừa về kho → cấp cho yêu cầu khác đang chờ (nếu có)
+  res.json({ ok: true, stock, reassigned });
 });
+// Xóa yêu cầu đã cấp thẻ → trả thẻ về Kho thẻ (bỏ người nhận), giữ nguyên kho auto / lưu trữ.
+// CHỈ trả thẻ còn dùng được: trạng thái còn trống hoặc "Đã cấp", chưa gắn vào đơn nào, không có yêu cầu khác đang giữ.
+// Trả về: "returned" | "used" (đã dùng / có trạng thái bill, lỗi) | "none" (thẻ không lấy từ kho) | "".
+function returnCardToStock(r) {
+  if (!r.card_value) return "";
+  const c = db.prepare(`SELECT id FROM card_stock WHERE card_value=? AND COALESCE(recipient,'')!=''
+    ORDER BY (recipient=?) DESC, assigned_at DESC LIMIT 1`).get(r.card_value, r.requester_name);
+  if (!c) return "none";
+  const usable = !r.status || String(r.status).toLowerCase() === String(issuedStatus()).toLowerCase();
+  if (!usable || db.prepare("SELECT 1 FROM purchases WHERE card=? LIMIT 1").get(r.card_value)
+    || db.prepare("SELECT 1 FROM card_requests WHERE card_value=? LIMIT 1").get(r.card_value)) return "used";
+  db.prepare("UPDATE card_stock SET recipient='', assigned_at=0 WHERE id=?").run(c.id);
+  return "returned";
+}
 
 // Danh sách SITE đã từng xử lý (cho dropdown gợi ý ở cột Site, Sheet Con).
 app.get("/api/sites", requireAuth, (req, res) => {
@@ -2067,13 +2086,25 @@ const autoAssignEnabled = () => getSetting("autoAssignCards", true) !== false;
 const autoCardOffUsers = () => new Set(getSetting("autoCardOffUsers", []) || []);
 // Chọn thẻ kho còn trống CÙNG BANG; zip gần nhất (|zip thẻ − zip yêu cầu| nhỏ nhất); thẻ không zip xếp sau;
 // yêu cầu không có zip → thẻ nhập kho sớm nhất.
+// Giới hạn khoảng cách theo TỪNG BANG (dặm), chỉnh ở "Đơn chưa xử lý theo bang": { TX: 100 }. Không nhập = không giới hạn.
+const maxMilesOf = (state) => Number((getSetting("cardMaxMiles", {}) || {})[state]) || 0;
+// Thẻ có đủ gần để cấp không. Bang có giới hạn mà thẻ thiếu zip / zip lạ → không chắc gần → không cấp.
+// Yêu cầu cũ không ghi zip → không so được, coi như không giới hạn.
+function cardNearEnough(state, reqZip, cardZip) {
+  const max = maxMilesOf(state);
+  if (!max || !reqZip || reqZip === cardZip) return true;
+  const mi = zipMiles(reqZip, cardZip);
+  return mi != null && mi <= max;
+}
 function pickStockCard(state, zip) {
   // CHỈ lấy từ KHO AUTO (pool='auto'); kho lưu trữ không bao giờ tự cấp.
   const free = db.prepare("SELECT * FROM card_stock WHERE COALESCE(recipient,'')='' AND card_value!='' AND pool='auto' ORDER BY created_at ASC").all()
-    .map((c) => ({ c, p: parseStateZipText(c.state_zip) })).filter((x) => x.p.state === state);
+    .map((c) => ({ c, p: parseStateZipText(c.state_zip) })).filter((x) => x.p.state === state && cardNearEnough(state, zip, x.p.zip));
   if (!free.length) return null;
-  const dist = (x) => (zip && x.p.zip) ? Math.abs(Number(x.p.zip) - Number(zip)) : Infinity;
-  free.sort((a, b) => dist(a) - dist(b) || a.c.created_at - b.c.created_at);
+  // Gần nhất theo số dặm; cùng vùng (cùng dặm) thì zip sát số hơn; thẻ không zip xếp sau.
+  const miles = (x) => { const m = zip && x.p.zip ? zipMiles(zip, x.p.zip) : null; return m == null ? 99999 : m; };
+  const diff = (x) => (zip && x.p.zip) ? Math.abs(Number(x.p.zip) - Number(zip)) : 99999;
+  free.sort((a, b) => miles(a) - miles(b) || diff(a) - diff(b) || a.c.created_at - b.c.created_at);
   return free[0].c;
 }
 // Trạng thái ghi vào yêu cầu khi tự cấp xong (lấy đúng chữ đang khai trong Cấu hình nếu có).
@@ -2124,21 +2155,26 @@ function outOfCardTick() {
       if (teams.length && teams.every((t) => muted.includes(t))) continue;
       if (!byUser.has(u.id)) byUser.set(u.id, { chat: u.telegram_chat_id, states: {} });
       const st = byUser.get(u.id).states;
-      (st[state] || (st[state] = [])).push(`${r.requester_name}${zip ? " " + zip : ""}`);
+      (st[state] || (st[state] = [])).push({ zip, text: `${r.requester_name}${zip ? " " + zip : ""}` });
     }
   }
   if (!byUser.size) return;
-  const stored = {};   // thẻ cùng bang còn nằm ở Kho lưu trữ → gợi ý chuyển sang Kho auto
-  for (const c of db.prepare("SELECT state_zip FROM card_stock WHERE COALESCE(recipient,'')='' AND card_value!='' AND COALESCE(pool,'store')!='auto'").all()) {
-    const s = parseStateZipText(c.state_zip).state; if (s) stored[s] = (stored[s] || 0) + 1;
-  }
+  // Thẻ trống cùng bang: ở Kho lưu trữ mà đủ gần → gợi ý chuyển kho; ở Kho auto → có thẻ nhưng quá xa.
+  const freeCards = db.prepare("SELECT state_zip, pool FROM card_stock WHERE COALESCE(recipient,'')='' AND card_value!=''").all()
+    .map((c) => ({ auto: c.pool === "auto", ...parseStateZipText(c.state_zip) })).filter((c) => c.state);
+  const hint = (state, waits) => {
+    const same = freeCards.filter((c) => c.state === state), max = maxMilesOf(state);
+    const store = same.filter((c) => !c.auto && waits.some((w) => cardNearEnough(state, w.zip, c.zip))).length;
+    const far = same.filter((c) => c.auto).length;
+    return (far ? ` — còn ${far} thẻ nhưng xa hơn ${max} dặm${same.some((c) => c.auto && !c.zip) ? " hoặc chưa ghi zip" : ""}` : "") + (store ? ` — Kho lưu trữ còn ${store} thẻ` : "");
+  };
   const sentTo = new Set();
   for (const { chat, states } of byUser.values()) {
     if (sentTo.has(chat)) continue;   // 2 tài khoản chung 1 Telegram → gửi 1 lần
     sentTo.add(chat);
     const list = Object.entries(states).sort((a, b) => b[1].length - a[1].length);
     const total = list.reduce((n, [, w]) => n + w.length, 0);
-    const lines = list.map(([s, w]) => `• ${stateName(s)}: ${w.length} yêu cầu (${w.slice(0, 5).join(", ")}${w.length > 5 ? "…" : ""})${stored[s] ? ` — Kho lưu trữ còn ${stored[s]} thẻ` : ""}`);
+    const lines = list.map(([s, w]) => `• ${stateName(s)}: ${w.length} yêu cầu (${w.slice(0, 5).map((x) => x.text).join(", ")}${w.length > 5 ? "…" : ""})${hint(s, w)}`);
     sendTelegram(chat, `⚠️ HẾT THẺ trong Kho auto cấp — ${total} yêu cầu đang chờ:\n${lines.join("\n")}`);
   }
 }
@@ -2168,6 +2204,19 @@ app.put("/api/card-stock/auto-config", requireAuth, (req, res) => {
   }
   runAutoAssign();   // vừa bật lại → cấp ngay cho yêu cầu đang chờ
   res.json({ ok: true });
+});
+
+// Đặt khoảng cách tối đa (dặm) cho 1 bang; để trống / 0 = không giới hạn.
+app.put("/api/card-stock/max-miles", requireAuth, (req, res) => {
+  if (!isCardManager(req.user)) return res.status(403).json({ error: "Không có quyền" });
+  const state = String(req.body?.state || "").toUpperCase(), raw = String(req.body?.miles ?? "").trim();
+  if (!Object.hasOwn(US_STATES, state)) return res.status(400).json({ error: "Không có bang này" });
+  if (raw && !/^\d{1,4}$/.test(raw)) return res.status(400).json({ error: "Khoảng cách phải là số dặm (0–9999), để trống = không giới hạn." });
+  const all = { ...(getSetting("cardMaxMiles", {}) || {}) };
+  if (Number(raw)) all[state] = Number(raw); else delete all[state];
+  setSetting("cardMaxMiles", all);
+  const autoAssigned = runAutoAssign();   // nới khoảng cách → cấp ngay cho yêu cầu đang chờ
+  res.json({ ok: true, maxMiles: all, autoAssigned });
 });
 
 app.get("/api/card-stock", requireAuth, (req, res) => {
@@ -2320,7 +2369,7 @@ app.get("/api/card-stock/state-stats", requireAuth, (req, res) => {
     zips: Object.entries(s.zips).map(([zip, count]) => ({ zip, count, freeCards: freeZip[s.state + "|" + zip] || 0 }))
       .sort((a, b) => b.count - a.count || a.zip.localeCompare(b.zip)),
   })).sort((a, b) => b.count - a.count || a.state.localeCompare(b.state));
-  res.json({ total: orders.length, unknown, states: list });
+  res.json({ total: orders.length, unknown, states: list, maxMiles: getSetting("cardMaxMiles", {}) || {} });
 });
 
 app.delete("/api/card-stock/:id", requireAuth, (req, res) => {
