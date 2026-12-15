@@ -156,6 +156,22 @@ export default function CardStock({ currentUser }) {
     if (cf.stateZip && !T(s.stateZip).includes(T(cf.stateZip))) return false;
     return true;
   }), [stock, cf, statusF, poolF, rev]);
+  // Chia trang: 50 thẻ / trang. Đổi bộ lọc → về trang 1; xóa bớt thẻ làm trang vượt quá → lùi về trang cuối.
+  const PAGE = 50;
+  const [page, setPage] = useState(1);
+  useEffect(() => { setPage(1); }, [cf, statusF, poolF]);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE));
+  const curPage = Math.min(page, pageCount);
+  const pageRows = filtered.slice((curPage - 1) * PAGE, curPage * PAGE);
+  const Pager = () => pageCount > 1 && (
+    <div className="row" style={{ gap: 6, margin: "8px 0", alignItems: "center", flexWrap: "wrap" }}>
+      <Button sm disabled={curPage <= 1} onClick={() => setPage(1)}>« Đầu</Button>
+      <Button sm disabled={curPage <= 1} onClick={() => setPage(curPage - 1)}>‹ Trước</Button>
+      <span className="muted" style={{ fontSize: 13 }}>Trang {curPage}/{pageCount} · {filtered.length} thẻ</span>
+      <Button sm disabled={curPage >= pageCount} onClick={() => setPage(curPage + 1)}>Sau ›</Button>
+      <Button sm disabled={curPage >= pageCount} onClick={() => setPage(pageCount)}>Cuối »</Button>
+    </div>
+  );
   const poolCount = (p) => { const l = stock.filter((s) => (s.pool || "store") === p); return { all: l.length, free: l.filter((s) => !(s.recipient || "").trim()).length }; };
   const autoC = poolCount("auto"), storeC = poolCount("store");
   const PoolSelect = ({ value, onChange, style }) => (
@@ -251,6 +267,7 @@ export default function CardStock({ currentUser }) {
       {stock.length === 0 && <div className="muted">Kho trống. Thêm thẻ ở trên.</div>}
       {stock.length > 0 && (
         <div style={{ overflowX: "auto" }}>
+          <Pager />
           <table className="table" style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
               <tr>
@@ -272,7 +289,7 @@ export default function CardStock({ currentUser }) {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((s) => (
+              {pageRows.map((s) => (
                 <tr key={s.id} style={{ borderTop: "1px solid var(--border)", background: (s.recipient || "").trim() ? "#f3faf5" : undefined }}>
                   <td style={{ padding: "6px 4px" }}>
                     <PoolSelect value={s.pool || "store"} onChange={(v) => saveStock(s.id, { pool: v })} style={{ padding: "4px 6px", fontSize: 12 }} />
@@ -313,6 +330,7 @@ export default function CardStock({ currentUser }) {
             </tbody>
           </table>
           {filtered.length === 0 && <div className="muted" style={{ marginTop: 10 }}>Không có thẻ khớp bộ lọc.</div>}
+          <Pager />
         </div>
       )}
     </div>
