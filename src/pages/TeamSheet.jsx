@@ -603,12 +603,18 @@ export default function TeamSheet({ currentUser, teams }) {
                       )}
                     </td>
                     <td rowSpan={span} style={{ minWidth: 170, maxWidth: 240, whiteSpace: "normal", fontSize: 13, fontWeight: 600, color: "var(--text)",
-                      background: (o.addrCount || 0) > 1 ? "#fff3cd" : undefined, outline: (o.addrCount || 0) > 1 ? "1px solid #e0a800" : undefined }}>
+                      background: o.blacklist ? "#fde2e2" : (o.addrCount || 0) > 1 ? "#fff3cd" : undefined, outline: o.blacklist ? "2px solid var(--red)" : (o.addrCount || 0) > 1 ? "1px solid #e0a800" : undefined }}>
                       {String(o.address || "").split("\n").filter(Boolean).map((l, i) =>
                         <div key={i} style={{ fontWeight: i === 0 ? 800 : 600, color: "var(--text)" }}>{l}</div>)}
                       {(o.addrCount || 0) > 1 && (
                         <div style={{ marginTop: 4 }}>
                           <span className="badge amber" style={{ fontSize: 10 }} title="Tính trên mọi tháng, kể cả đơn cũ">⚠ {o.addrCount} đơn chung địa chỉ (mọi tháng)</span>
+                        </div>
+                      )}
+                      {o.blacklist && (
+                        <div style={{ marginTop: 4 }}>
+                          <span className="badge" style={{ fontSize: 11, background: "var(--red)", color: "#fff", fontWeight: 800, whiteSpace: "normal" }}
+                            title="Địa chỉ này đã bị Admin/Lister đưa vào danh sách đen">⛔ DANH SÁCH ĐEN{o.blacklist.reason ? `: ${o.blacklist.reason}` : ""}</span>
                         </div>
                       )}
                     </td>

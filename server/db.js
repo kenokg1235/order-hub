@@ -266,6 +266,7 @@ CREATE TABLE IF NOT EXISTS blacklist (
 );
 CREATE INDEX IF NOT EXISTS idx_blacklist_username ON blacklist(username);
 `);
+ensureColumn("blacklist", "address", "TEXT DEFAULT ''");   // Địa chỉ giao hàng bị chặn (đơn mới trùng → cảnh báo)
 
 // Buổi làm việc — Admin bấm bắt đầu/kết thúc; thống kê thẻ + đơn xử lý trong khoảng đó.
 db.exec(`

@@ -346,7 +346,77 @@ function orderOut(o) {
     claimedBy: o.claimed_by, claimedName: o.claimed_name, claimedAt: o.claimed_at,
     note1: o.note1, note2: o.note2, note3: o.note3, note4: o.note4,
     listedBy: o.listed_by, period: o.period, createdAt: o.created_at, updatedAt: o.updated_at,
+    blacklist: blacklistHit(o.address),
   };
+}
+
+// ── DANH SÁCH ĐEN theo ĐỊA CHỈ: đơn (mới hoặc cũ) giao tới địa chỉ Admin/Lister đã chặn → cảnh báo ──
+// So khớp theo "số nhà + tên đường + zip 5 số" (bỏ tên người nhận, số phòng/Apt, viết tắt St/Street…),
+// không đọc được thì so cả chuỗi địa chỉ (chỉ chữ + số).
+const STREET_ABBR = { street: "st", avenue: "ave", av: "ave", road: "rd", drive: "dr", lane: "ln", court: "ct", boulevard: "blvd",
+  place: "pl", trail: "trl", circle: "cir", parkway: "pkwy", highway: "hwy", terrace: "ter", square: "sq", north: "n", south: "s",
+  east: "e", west: "w", northeast: "ne", northwest: "nw", southeast: "se", southwest: "sw", mount: "mt", saint: "st" };
+const _blKeyMemo = new Map();
+function blackAddrKeys(addr) {
+  const raw = String(addr || "");
+  if (_blKeyMemo.has(raw)) return _blKeyMemo.get(raw);
+  const keys = [];
+  const t = raw.toLowerCase();
+  const zips = t.match(/\b\d{5}(?=(-\d{4})?\b)/g) || [];
+  const zip = zips.length ? zips[zips.length - 1] : "";
+  const line = t.split("\n").map((l) => l.trim()).find((l) => /^\d+[a-z]?\s+[a-z]/.test(l));
+  if (zip && line) {
+    const words = line.replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter(Boolean);
+    const cut = words.findIndex((w, i) => i > 0 && /^(apt|unit|ste|suite|rm|room|fl|floor|bldg|lot|trlr|spc|no)$/.test(w));
+    const street = (cut > 0 ? words.slice(0, cut) : words).map((w) => STREET_ABBR[w] || w).join(" ");
+    keys.push("s:" + street + "|" + zip);
+  }
+  const full = t.replace(/[^a-z0-9]+/g, "");
+  if (full.length >= 8) keys.push("f:" + full);
+  if (_blKeyMemo.size > 50000) _blKeyMemo.clear();
+  _blKeyMemo.set(raw, keys);
+  return keys;
+}
+let _blIndex = null;   // key → { id, reason, username }
+function blacklistIndex() {
+  if (_blIndex) return _blIndex;
+  const m = new Map();
+  for (const b of db.prepare("SELECT id, username, reason, address FROM blacklist WHERE COALESCE(address,'')!=''").all())
+    for (const k of blackAddrKeys(b.address)) if (!m.has(k)) m.set(k, { id: b.id, reason: b.reason || "", username: b.username || "" });
+  return (_blIndex = m);
+}
+function blacklistHit(addr) {
+  if (!addr) return null;
+  const idx = blacklistIndex();
+  if (!idx.size) return null;
+  for (const k of blackAddrKeys(addr)) { const h = idx.get(k); if (h) return h; }
+  return null;
+}
+// Danh sách đen vừa đổi → xóa cache + "chạm" các đơn khớp địa chỉ (cũ lẫn mới) để mọi màn hình thấy ngay.
+function blacklistChanged(addrs) {
+  const keys = new Set(addrs.flatMap((a) => blackAddrKeys(a)));
+  _blIndex = null;
+  if (keys.size) {
+    const now = Date.now(), st = db.prepare("UPDATE orders SET updated_at=? WHERE id=?");
+    const ids = db.prepare("SELECT id, address FROM orders WHERE address!=''").all().filter((o) => blackAddrKeys(o.address).some((k) => keys.has(k))).map((o) => o.id);
+    db.transaction(() => { for (const id of ids) st.run(now, id); })();
+  }
+  invalidateOrderCaches();
+}
+// Đơn MỚI (nhập file / thêm tay) trùng địa chỉ danh sách đen → báo Admin + Lister của store (web + Telegram).
+function alertBlacklistedOrders(ids, user) {
+  try {
+    const hits = ids.map((id) => db.prepare("SELECT id, order_no, store, address FROM orders WHERE id=?").get(id))
+      .filter(Boolean).map((o) => ({ o, h: blacklistHit(o.address) })).filter((x) => x.h);
+    const seen = new Set(), byStore = {};
+    for (const x of hits) { if (seen.has(x.o.order_no)) continue; seen.add(x.o.order_no); (byStore[x.o.store] || (byStore[x.o.store] = [])).push(x); }
+    for (const [store, list] of Object.entries(byStore)) {
+      const lines = list.slice(0, 10).map(({ o, h }) => `• ${o.order_no} — ${(String(o.address).split("\n").find((l) => /^\s*\d/.test(l)) || String(o.address).split("\n")[0]).trim().slice(0, 40)}${h.reason ? ` (lý do: ${h.reason.slice(0, 60)})` : ""}`);
+      notify([...adminIds(), ...listersForStore(store, user.id)],
+        "blacklist-order", `⛔ ${list.length} đơn mới (store ${store}, ${user.name} nhập) giao tới ĐỊA CHỈ TRONG DANH SÁCH ĐEN:\n${lines.join("\n")}${list.length > 10 ? "\n…" : ""}`);
+    }
+    return seen.size;
+  } catch (e) { console.error("alertBlacklistedOrders", e); return 0; }
 }
 
 // Chuẩn hóa địa chỉ để đối chiếu trùng (gộp khoảng trắng, bỏ hoa/thường).
@@ -654,7 +724,8 @@ app.post("/api/orders/import", requireAuth, (req, res) => {
   tx(rows);
   if (inserted) refreshAggsForOrders([...seenInFile].map((k) => k.split("||")[0]));
   for (const { id, it, sz } of newIds) enqueueImage(id, it, sz);   // cover-image fetch (theo biến thể) for new orders only
-  res.json({ ok: true, inserted, duplicates, skipped, total: rows.length, insertedIds, otherStore, otherStoreLocked });
+  const blacklisted = insertedIds.length ? alertBlacklistedOrders(insertedIds, req.user) : 0;
+  res.json({ ok: true, inserted, duplicates, skipped, total: rows.length, insertedIds, otherStore, otherStoreLocked, blacklisted });
 });
 
 // ĐỔI STORE khi lỡ nhập đơn sai store (Admin: mọi store; Lister: cả store cũ lẫn store mới đều phải là store mình quản lý).
@@ -866,6 +937,7 @@ app.post("/api/orders", requireAuth, (req, res) => {
   } catch (e) { return res.status(409).json({ error: e.message || "Lỗi tạo đơn" }); }
   if (!created.length) return res.status(409).json({ error: "ID Order đã tồn tại" });
   refreshAggsForOrders([orderNo]);
+  alertBlacklistedOrders(created, req.user);
   const orders = created.map((id) => orderOut(db.prepare("SELECT * FROM orders WHERE id=?").get(id)));
   res.json({ order: orders[0], orders });
 });
@@ -2875,7 +2947,7 @@ app.get("/api/blacklist", requireAuth, adminOrLister, (req, res) => {
   const names = Object.fromEntries(db.prepare("SELECT id,name FROM users").all().map((u) => [u.id, u.name]));
   const rows = db.prepare("SELECT * FROM blacklist ORDER BY created_at DESC").all();
   res.json({ blacklist: rows.map((b) => ({
-    id: b.id, username: b.username, reason: b.reason, category: b.category || "",
+    id: b.id, username: b.username, reason: b.reason, category: b.category || "", address: b.address || "",
     createdBy: b.created_by, createdByName: names[b.created_by] || "—", createdAt: b.created_at,
   })) });
 });
@@ -2889,12 +2961,15 @@ app.post("/api/blacklist-categories", requireAuth, adminOrLister, (req, res) => 
 });
 app.post("/api/blacklist", requireAuth, adminOrLister, (req, res) => {
   const username = String(req.body.username || "").trim();
-  if (!username) return res.status(400).json({ error: "Thiếu username khách hàng" });
-  if (db.prepare("SELECT id FROM blacklist WHERE LOWER(username)=LOWER(?)").get(username))
+  const address = String(req.body.address || "").trim();
+  if (!username && !address) return res.status(400).json({ error: "Nhập username hoặc địa chỉ khách hàng" });
+  if (username && db.prepare("SELECT id FROM blacklist WHERE LOWER(username)=LOWER(?)").get(username))
     return res.status(409).json({ error: "Username đã có trong danh sách đen" });
+  if (address && blacklistHit(address)) return res.status(409).json({ error: "Địa chỉ này đã có trong danh sách đen" });
   const id = newId("bl");
-  db.prepare("INSERT INTO blacklist (id,username,reason,category,created_by,created_at) VALUES (?,?,?,?,?,?)")
-    .run(id, username, String(req.body.reason || ""), String(req.body.category || ""), req.user.id, Date.now());
+  db.prepare("INSERT INTO blacklist (id,username,reason,category,address,created_by,created_at) VALUES (?,?,?,?,?,?,?)")
+    .run(id, username, String(req.body.reason || ""), String(req.body.category || ""), address, req.user.id, Date.now());
+  if (address) blacklistChanged([address]);
   res.json({ ok: true, id });
 });
 app.put("/api/blacklist/:id", requireAuth, adminOrLister, (req, res) => {
@@ -2904,18 +2979,26 @@ app.put("/api/blacklist/:id", requireAuth, adminOrLister, (req, res) => {
   const sets = [], vals = [];
   if ("username" in body) {
     const un = String(body.username || "").trim();
-    if (!un) return res.status(400).json({ error: "Username trống" });
-    const dup = db.prepare("SELECT id FROM blacklist WHERE LOWER(username)=LOWER(?) AND id!=?").get(un, b.id);
+    if (!un && !String(("address" in body ? body.address : b.address) || "").trim()) return res.status(400).json({ error: "Username trống" });
+    const dup = un && db.prepare("SELECT id FROM blacklist WHERE LOWER(username)=LOWER(?) AND id!=?").get(un, b.id);
     if (dup) return res.status(409).json({ error: "Username đã tồn tại" });
     sets.push("username=?"); vals.push(un);
+  }
+  if ("address" in body) {
+    const ad = String(body.address || "").trim();
+    if (!ad && !String(("username" in body ? body.username : b.username) || "").trim()) return res.status(400).json({ error: "Cần username hoặc địa chỉ" });
+    sets.push("address=?"); vals.push(ad);
   }
   if ("reason" in body) { sets.push("reason=?"); vals.push(String(body.reason || "")); }
   if ("category" in body) { sets.push("category=?"); vals.push(String(body.category || "")); }
   if (sets.length) db.prepare(`UPDATE blacklist SET ${sets.join(",")} WHERE id=?`).run(...vals, b.id);
+  if ("address" in body || "reason" in body) blacklistChanged([b.address || "", String(body.address ?? "")]);   // lý do hiện trên cảnh báo đơn
   res.json({ ok: true });
 });
 app.delete("/api/blacklist/:id", requireAuth, adminOrLister, (req, res) => {
+  const old = db.prepare("SELECT address FROM blacklist WHERE id=?").get(req.params.id);
   db.prepare("DELETE FROM blacklist WHERE id=?").run(req.params.id);
+  if (old && old.address) blacklistChanged([old.address]);
   res.json({ ok: true });
 });
 

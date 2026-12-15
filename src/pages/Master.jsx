@@ -628,12 +628,13 @@ export default function Master({ currentUser, teams, refreshUser }) {
                   return (
                     <td style={{ minWidth: 180, maxWidth: 260, whiteSpace: "normal", fontSize: 13, lineHeight: 1.5,
                       fontWeight: 600, color: "var(--text)",
-                      background: dup ? "#fff3cd" : undefined, outline: dup ? "1px solid #e0a800" : undefined }}>
+                      background: o.blacklist ? "#fde2e2" : dup ? "#fff3cd" : undefined, outline: o.blacklist ? "2px solid var(--red)" : dup ? "1px solid #e0a800" : undefined }}>
                       {lines.length ? (<>
                         <div style={{ fontWeight: 800 }}>{lines[0]}</div>
                         {lines.slice(1).map((l, i) => <div key={i} style={{ fontWeight: 600, color: "var(--text)" }}>{l}</div>)}
                       </>) : <span className="muted">—</span>}
                       {dup && <div style={{ marginTop: 4 }}><span className="badge amber" style={{ fontSize: 10 }} title="Tính trên mọi tháng, kể cả đơn cũ">⚠ {cnt} đơn chung địa chỉ (mọi tháng)</span></div>}
+                      <BlacklistBadge o={o} canAdd={(isAdmin || isLister) && !!lines.length} />
                     </td>
                   );
                 })()}
@@ -841,6 +842,27 @@ function storeSummary(list) {
 }
 
 // Chọn store đúng + nút đổi store cho danh sách đơn (dùng ở thanh chọn đơn và kết quả import).
+// ⛔ Địa chỉ trong danh sách đen (Admin/Lister chặn) → cảnh báo đỏ. Admin/Lister bấm "⛔ Chặn" để đưa địa chỉ đơn này vào danh sách đen.
+export function BlacklistBadge({ o, canAdd }) {
+  const [busy, setBusy] = useState(false);
+  if (o.blacklist) return (
+    <div style={{ marginTop: 4 }}>
+      <span className="badge" style={{ fontSize: 11, background: "var(--red)", color: "#fff", fontWeight: 800, whiteSpace: "normal" }}
+        title="Địa chỉ này đã bị Admin/Lister đưa vào danh sách đen">⛔ DANH SÁCH ĐEN{o.blacklist.reason ? `: ${o.blacklist.reason}` : ""}</span>
+    </div>
+  );
+  if (!canAdd) return null;
+  async function add() {
+    const reason = prompt("Đưa ĐỊA CHỈ đơn " + (o.orderNo || o.id) + " vào danh sách đen.\nLý do (tùy chọn):");
+    if (reason === null) return;
+    setBusy(true);
+    try { await api.post("/api/blacklist", { address: o.address, reason: reason.trim() }); alert("✓ Đã đưa địa chỉ vào danh sách đen — đơn trùng địa chỉ sẽ hiện cảnh báo sau vài giây."); }
+    catch (e) { alert(e.message); } finally { setBusy(false); }
+  }
+  return <div style={{ marginTop: 4 }}><button className="btn sm" disabled={busy} style={{ fontSize: 10, padding: "1px 6px", opacity: 0.7 }}
+    title="Đưa địa chỉ này vào danh sách đen" onClick={add}>⛔ Chặn địa chỉ</button></div>;
+}
+
 function StoreChanger({ ids, currentUser, stores, fixedStore = "", onChanged }) {
   const options = currentUser.role === "Admin" ? stores : stores.filter((s) => (currentUser.storeNames || []).includes(s));
   const [picked, setPicked] = useState("");
@@ -920,6 +942,7 @@ function ImportModal({ currentUser, stores, onClose, onDone }) {
         <div>
           <div className="badge green" style={{ marginBottom: 10 }}>Import xong ✓</div>
           <div>Thêm mới: <b>{result.inserted}</b> · Trùng đã bỏ qua: <b>{result.duplicates}</b> · Dòng lỗi: {result.skipped}</div>
+          {result.blacklisted > 0 && <div style={{ color: "var(--red)", fontWeight: 700, marginTop: 4 }}>⛔ {result.blacklisted} đơn giao tới địa chỉ trong DANH SÁCH ĐEN — xem ô Địa chỉ màu đỏ.</div>}
           <div className="muted" style={{ marginTop: 6 }}>Tổng dòng đọc: {result.total} · Store: {store}</div>
           {(result.otherStore?.length > 0 || moveMsg) && (
             <div className="card" style={{ padding: 10, marginTop: 12, background: "#fff7e6", borderColor: "#f5c26b" }}>

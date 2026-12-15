@@ -6,7 +6,7 @@ import { Button, Badge } from "../ui.jsx";
 export default function Blacklist() {
   const [items, setItems] = useState([]);
   const [q, setQ] = useState("");
-  const [na, setNa] = useState({ username: "", reason: "", category: "" });
+  const [na, setNa] = useState({ username: "", reason: "", category: "", address: "" });
   const [categories, setCategories] = useState([]);
   const [catFilter, setCatFilter] = useState("");
   const [showExport, setShowExport] = useState(false);
@@ -49,13 +49,13 @@ export default function Blacklist() {
     const s = q.trim().toLowerCase();
     return items.filter((b) => {
       if (catFilter && (b.category || "") !== catFilter) return false;
-      return !s || [b.username, b.reason, b.category, b.createdByName].some((v) => String(v || "").toLowerCase().includes(s));
+      return !s || [b.username, b.reason, b.category, b.address, b.createdByName].some((v) => String(v || "").toLowerCase().includes(s));
     });
   }, [items, q, catFilter]);
 
   async function add() {
-    if (!na.username.trim()) { setErr("Nhập username khách hàng"); return; }
-    try { await api.post("/api/blacklist", na); setNa((p) => ({ username: "", reason: "", category: p.category })); setErr(""); load(); }
+    if (!na.username.trim() && !na.address.trim()) { setErr("Nhập username hoặc địa chỉ khách hàng"); return; }
+    try { await api.post("/api/blacklist", na); setNa((p) => ({ username: "", reason: "", category: p.category, address: "" })); setErr(""); load(); }
     catch (e) { setErr(e.message); }
   }
   async function save(b, field, value) {
@@ -63,7 +63,7 @@ export default function Blacklist() {
     try { await api.put(`/api/blacklist/${b.id}`, { [field]: value }); load(); } catch (e) { setErr(e.message); }
   }
   async function remove(b) {
-    if (!confirm(`Xóa "${b.username}" khỏi danh sách đen?`)) return;
+    if (!confirm(`Xóa "${b.username || String(b.address || "").split("\n")[0]}" khỏi danh sách đen?`)) return;
     try { await api.del(`/api/blacklist/${b.id}`); setItems((p) => p.filter((x) => x.id !== b.id)); } catch (e) { setErr(e.message); }
   }
 
@@ -94,7 +94,9 @@ export default function Blacklist() {
         <Button variant="primary" onClick={() => setShowExport((v) => !v)} title="Xuất username (chuẩn eBay Blocked buyer list) theo bộ lọc hiện tại">📤 Xuất eBay ({filtered.length})</Button>
       </div>
       <div className="muted" style={{ marginBottom: 14 }}>
-        Username khách hàng khó — để nhân viên listing kiểm tra trước khi xử lý/ship đơn.
+        Username / địa chỉ khách hàng khó — để nhân viên listing kiểm tra trước khi xử lý/ship đơn.
+        Có <b>địa chỉ</b> thì đơn nào giao tới địa chỉ đó (kể cả đặt lại sau này) sẽ hiện <b>⛔ cảnh báo đỏ</b> ở ô Địa chỉ,
+        và khi nhập đơn mới trùng địa chỉ, Admin + Lister của store nhận thông báo ngay. So theo số nhà + tên đường + zip (không tính tên người nhận, số phòng).
         <div style={{ marginTop: 6 }}>
           🔗 Link block user trên eBay:{" "}
           <a href="https://www.ebay.com/bmgt/BuyerBlock" target="_blank" rel="noreferrer" style={{ wordBreak: "break-all" }}>https://www.ebay.com/bmgt/BuyerBlock</a>
@@ -132,6 +134,11 @@ export default function Blacklist() {
             <label className="label">Ngành hàng</label>
             <CatSelect value={na.category} onChange={(v) => setNa((p) => ({ ...p, category: v }))} style={{ width: 170 }} />
           </div>
+          <div>
+            <label className="label">Địa chỉ (tùy chọn)</label>
+            <textarea className="input" rows={2} style={{ width: 230, resize: "vertical" }} placeholder={"vd: 110 Cumberland St\nS Plainfield, NJ 07080"} value={na.address}
+              onChange={(e) => setNa((p) => ({ ...p, address: e.target.value }))} />
+          </div>
           <div style={{ flex: 1, minWidth: 200 }}>
             <label className="label">Lý do (tùy chọn)</label>
             <input className="input" style={{ width: "100%" }} placeholder="vd: hay mở case, đòi refund vô lý…" value={na.reason}
@@ -145,14 +152,18 @@ export default function Blacklist() {
       <div className="card" style={{ padding: 0, overflowX: "auto" }}>
         <table className="tbl" style={{ minWidth: 700 }}>
           <thead><tr>
-            <th>Username</th><th>Ngành hàng</th><th>Lý do</th><th>Người thêm</th><th>Ngày</th><th></th>
+            <th>Username</th><th>Địa chỉ</th><th>Ngành hàng</th><th>Lý do</th><th>Người thêm</th><th>Ngày</th><th></th>
           </tr></thead>
           <tbody>
             {filtered.map((b) => (
               <tr key={b.id}>
                 <td style={{ fontWeight: 600 }}>
                   <input className="input" style={{ padding: "3px 6px", width: 180, fontWeight: 600 }} defaultValue={b.username}
-                    onBlur={(e) => save(b, "username", e.target.value)} />
+                    onBlur={(e) => save(b, "username", e.target.value)} placeholder="—" />
+                </td>
+                <td>
+                  <textarea className="input" rows={2} style={{ padding: "3px 6px", width: 220, resize: "vertical", fontSize: 12 }} defaultValue={b.address} placeholder="—"
+                    onBlur={(e) => save(b, "address", e.target.value)} />
                 </td>
                 <td>
                   <CatSelect value={b.category} onChange={(v) => save(b, "category", v)} style={{ padding: "3px 6px", width: 150 }} />
@@ -167,7 +178,7 @@ export default function Blacklist() {
               </tr>
             ))}
             {filtered.length === 0 && (
-              <tr><td colSpan={6} className="muted" style={{ textAlign: "center", padding: 24 }}>
+              <tr><td colSpan={7} className="muted" style={{ textAlign: "center", padding: 24 }}>
                 {items.length ? "Không khớp tìm kiếm." : "Chưa có khách nào trong danh sách đen."}
               </td></tr>
             )}
