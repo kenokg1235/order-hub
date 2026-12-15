@@ -38,7 +38,7 @@ export default function WorkSessions({ currentUser }) {
   const StatCards = ({ st }) => (
     <div className="row" style={{ gap: 12, flexWrap: "wrap", marginTop: 10 }}>
       <div className="card" style={{ padding: "10px 18px", minWidth: 130 }}>
-        <div className="muted" style={{ fontSize: 12 }} title="Mỗi lần note Đã xử lý = 1 lần (làm lại, note lại vẫn cộng thêm)">🛠️ Lần xử lý</div>
+        <div className="muted" style={{ fontSize: 12 }} title="Mỗi lần note Đã xử lý (hoặc note Ped thẳng) = 1 lần (làm lại, note lại vẫn cộng thêm)">🛠️ Lần xử lý</div>
         <div style={{ fontSize: 26, fontWeight: 800, color: "#2563eb" }}>{st.processed ?? 0}</div>
       </div>
       <div className="card" style={{ padding: "10px 18px", minWidth: 130 }}>
@@ -59,7 +59,7 @@ export default function WorkSessions({ currentUser }) {
     <table className="tbl" style={{ marginTop: 10, minWidth: 380 }}>
       <thead><tr>
         <th>Nhân viên xử lý</th>
-        <th style={{ textAlign: "right" }} title="Mỗi lần note Đã xử lý = 1 lần (làm lại, note lại vẫn cộng thêm)">🛠️ Lần xử lý</th>
+        <th style={{ textAlign: "right" }} title="Mỗi lần note Đã xử lý (hoặc note Ped thẳng) = 1 lần (làm lại, note lại vẫn cộng thêm)">🛠️ Lần xử lý</th>
         <th style={{ textAlign: "right" }}>🎴 Thẻ nhận</th>
         <th style={{ textAlign: "right" }}>✅ Đã Up</th>
       </tr></thead>
@@ -85,8 +85,8 @@ export default function WorkSessions({ currentUser }) {
         <table className="tbl" style={{ minWidth: 420 }}>
           <thead><tr>
             <th>🌐 Site</th>
-            <th style={{ textAlign: "right" }} title="Số lần note 'Đã xử lý' trong buổi — làm lại, note lại vẫn cộng thêm; bỏ trạng thái không trừ; chạm/sửa ô khác không tính">Số lần xử lý</th>
-            <th style={{ textAlign: "right" }} title="Lần Đã xử lý trong buổi này, sau đó được đổi sang Ped / Có Tracking (kể cả đổi vào ngày sau)">🟢 Thành công</th>
+            <th style={{ textAlign: "right" }} title="Số lần note 'Đã xử lý' (hoặc note 'Ped' thẳng) trong buổi — làm lại, note lại vẫn cộng thêm; bỏ trạng thái không trừ; chạm/sửa ô khác không tính">Số lần xử lý</th>
+            <th style={{ textAlign: "right" }} title="Lần Đã xử lý trong buổi này, sau đó được đổi sang Ped / Có Tracking (kể cả đổi vào ngày sau); note Ped thẳng tính thành công luôn">🟢 Thành công</th>
             <th style={{ textAlign: "right" }} title="Lần Đã xử lý trong buổi này, sau đó bị bỏ trạng thái / phải làm lại (kể cả ngày sau)">🔴 Thất bại</th>
             <th style={{ textAlign: "right" }} title="Lần Đã xử lý trong buổi này chưa có kết quả (vẫn đang Đã xử lý)">⏳ Chờ KQ</th>
             <th style={{ textAlign: "right" }} title="Thành công ÷ (Thành công + Thất bại)">Tỉ lệ TC</th>
@@ -120,7 +120,7 @@ export default function WorkSessions({ currentUser }) {
         <table className="tbl" style={{ minWidth: 420 }}>
           <thead><tr>
             <th>📍 Bang</th>
-            <th style={{ textAlign: "right" }} title="Số lần note 'Đã xử lý' trong buổi cho đơn có địa chỉ ở bang này">Số lần xử lý</th>
+            <th style={{ textAlign: "right" }} title="Số lần note 'Đã xử lý' (hoặc Ped thẳng) trong buổi cho đơn có địa chỉ ở bang này">Số lần xử lý</th>
             <th style={{ textAlign: "right" }} title="Số đơn khác nhau ở bang này đã được note 'Đã xử lý' trong buổi">Số đơn</th>
             <th style={{ textAlign: "right" }} title="Số thẻ BANG NÀY (theo bang ghi ở yêu cầu thẻ / Kho thẻ) đã dùng cho các lần xử lý trong buổi">🎴 Thẻ bang này đã dùng</th>
             <th style={{ textAlign: "right" }} title="Trong số đơn bang này: bao nhiêu thẻ dùng là thẻ CÙNG BANG với đơn">Thẻ cùng bang đơn</th>

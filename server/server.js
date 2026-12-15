@@ -3063,6 +3063,8 @@ app.post("/api/proxies/:id/use", requireAuth, requireOrderStaff, requireProxyAcc
 
 // ── Buổi làm việc — Admin bấm bắt đầu/kết thúc; thống kê thẻ + đơn trong buổi ───
 // teams = null → toàn công ty (Admin); mảng team id → chỉ đơn của các team đó + thẻ của thành viên các team đó.
+// Một "lần xử lý" = note "Đã xử lý", HOẶC note "Ped" thẳng (trạng thái trước đó không phải "Đã xử lý").
+const procCond = (a) => `(${a}.new_value='${PROCESSED_STATUS}' OR (LOWER(${a}.new_value)='ped' AND COALESCE(${a}.old_value,'')!='${PROCESSED_STATUS}'))`;
 function sessionStats(s, e, teams = null) {
   const end = e || Date.now();
   const tq = teams ? ` AND team IN (${teams.map(() => "?").join(",") || "''"})` : "";      // lọc bảng orders
@@ -3073,8 +3075,8 @@ function sessionStats(s, e, teams = null) {
   const cancel = db.prepare("SELECT COUNT(*) c FROM orders WHERE master_status='Đã Cancel' AND finalized_at>=? AND finalized_at<=?" + tq).get(s, end, ...tv).c;
   // Đơn được chuyển sang "Đã xử lý" trong buổi (theo audit_log — thời điểm & người đổi trạng thái).
   const processed = teams
-    ? db.prepare("SELECT COUNT(*) c FROM audit_log a JOIN orders o ON o.id=a.order_id WHERE a.entity='purchase' AND a.field='processStatus' AND a.new_value=? AND COALESCE(a.undone,0)=0 AND a.created_at>=? AND a.created_at<=?" + tqo).get(PROCESSED_STATUS, s, end, ...tv).c
-    : db.prepare("SELECT COUNT(*) c FROM audit_log WHERE entity='purchase' AND field='processStatus' AND new_value=? AND COALESCE(undone,0)=0 AND created_at>=? AND created_at<=?").get(PROCESSED_STATUS, s, end).c;
+    ? db.prepare("SELECT COUNT(*) c FROM audit_log a JOIN orders o ON o.id=a.order_id WHERE a.entity='purchase' AND a.field='processStatus' AND " + procCond("a") + " AND COALESCE(a.undone,0)=0 AND a.created_at>=? AND a.created_at<=?" + tqo).get(s, end, ...tv).c
+    : db.prepare("SELECT COUNT(*) c FROM audit_log a WHERE a.entity='purchase' AND a.field='processStatus' AND " + procCond("a") + " AND COALESCE(a.undone,0)=0 AND a.created_at>=? AND a.created_at<=?").get(s, end).c;
   const byUser = {};
   const ensure = (id, name) => byUser[id] || (byUser[id] = { name: name || "—", processed: 0, cards: 0, up: 0 });
   // Thẻ nhận: thẻ được cấp cho NV (Mua thẻ) có trạng thái HỢP LỆ (cardCountStatuses), tính theo ngày cấp trong buổi.
@@ -3089,7 +3091,7 @@ function sessionStats(s, e, teams = null) {
   }
   for (const u of Object.values(byUser)) { if (u._cards) { u.cards = u._cards.size; delete u._cards; } }
   // Số đơn chuyển "Đã xử lý": nhóm theo người nhận đơn (thành viên xử lý).
-  for (const r of db.prepare("SELECT o.claimed_by cb, o.claimed_name cn, COUNT(*) c FROM audit_log a JOIN orders o ON o.id=a.order_id WHERE a.entity='purchase' AND a.field='processStatus' AND a.new_value=? AND COALESCE(a.undone,0)=0 AND o.claimed_by!='' AND a.created_at>=? AND a.created_at<=?" + tqo + " GROUP BY o.claimed_by").all(PROCESSED_STATUS, s, end, ...tv))
+  for (const r of db.prepare("SELECT o.claimed_by cb, o.claimed_name cn, COUNT(*) c FROM audit_log a JOIN orders o ON o.id=a.order_id WHERE a.entity='purchase' AND a.field='processStatus' AND " + procCond("a") + " AND COALESCE(a.undone,0)=0 AND o.claimed_by!='' AND a.created_at>=? AND a.created_at<=?" + tqo + " GROUP BY o.claimed_by").all(s, end, ...tv))
     ensure(r.cb, r.cn).processed = r.c;
   // Đơn Đã Up (Lister/Admin chốt) — vẫn hiển thị tham khảo.
   for (const r of db.prepare("SELECT claimed_by cb, claimed_name cn, COUNT(*) c FROM orders WHERE master_status='Đã Up' AND claimed_by!='' AND finalized_at>=? AND finalized_at<=?" + tq + " GROUP BY claimed_by").all(s, end, ...tv))
@@ -3107,23 +3109,24 @@ function sessionStats(s, e, teams = null) {
         AND a.created_at>=? AND a.created_at<=? AND COALESCE(p.site,'')!=''`
       + (teams ? ` AND p.order_id IN (SELECT id FROM orders WHERE 1=1${tq})` : "")
       + " GROUP BY p.site, a.new_value").all(s, end, ...tv)) {
-    const u = ensureSite(r.site);
-    u.status[r.st] = r.c;
-    if (r.st === PROCESSED_STATUS) u.total = r.c;
+    ensureSite(r.site).status[r.st] = r.c;
   }
   // KẾT QUẢ của từng lần note "Đã xử lý" — tính vào CHÍNH BUỔI làm đơn đó (dù kết quả có sau):
   //  lần đổi trạng thái KẾ TIẾP của thẻ → Ped / Có Tracking = THÀNH CÔNG; bỏ trạng thái / khác (làm lại) = THẤT BẠI;
   //  chưa đổi gì = CHỜ KẾT QUẢ.
   const okSet = new Set(["ped", "có tracking"]);
-  for (const r of db.prepare(`SELECT p.site AS site,
+  //  Note "Ped" thẳng (không qua "Đã xử lý") = 1 lần xử lý THÀNH CÔNG ngay.
+  for (const r of db.prepare(`SELECT p.site AS site, a.new_value AS st,
         (SELECT b.new_value FROM audit_log b WHERE b.order_id=a.order_id AND b.entity='purchase' AND b.entity_id=a.entity_id
            AND b.field='processStatus' AND COALESCE(b.undone,0)=0 AND b.created_at>a.created_at ORDER BY b.created_at LIMIT 1) AS nxt
       FROM audit_log a JOIN purchases p ON p.id=a.entity_id
-      WHERE a.entity='purchase' AND a.field='processStatus' AND COALESCE(a.undone,0)=0 AND a.new_value=?
+      WHERE a.entity='purchase' AND a.field='processStatus' AND COALESCE(a.undone,0)=0 AND ${procCond("a")}
         AND a.created_at>=? AND a.created_at<=? AND COALESCE(p.site,'')!=''`
-      + (teams ? ` AND p.order_id IN (SELECT id FROM orders WHERE 1=1${tq})` : "")).all(PROCESSED_STATUS, s, end, ...tv)) {
+      + (teams ? ` AND p.order_id IN (SELECT id FROM orders WHERE 1=1${tq})` : "")).all(s, end, ...tv)) {
     const u = ensureSite(r.site);
-    if (r.nxt == null) u.waiting++;
+    u.total++;
+    if (r.st !== PROCESSED_STATUS) u.success++;          // Ped thẳng
+    else if (r.nxt == null) u.waiting++;
     else if (okSet.has(String(r.nxt).toLowerCase())) u.success++;
     else u.fail++;
   }
@@ -3147,8 +3150,8 @@ function sessionStats(s, e, teams = null) {
   };
   for (const r of db.prepare(`SELECT a.order_id AS oid, o.address AS addr, p.card AS card
       FROM audit_log a JOIN orders o ON o.id=a.order_id LEFT JOIN purchases p ON p.id=a.entity_id
-      WHERE a.entity='purchase' AND a.field='processStatus' AND a.new_value=? AND COALESCE(a.undone,0)=0
-        AND a.created_at>=? AND a.created_at<=?` + tqo).all(PROCESSED_STATUS, s, end, ...tv)) {
+      WHERE a.entity='purchase' AND a.field='processStatus' AND ${procCond("a")} AND COALESCE(a.undone,0)=0
+        AND a.created_at>=? AND a.created_at<=?` + tqo).all(s, end, ...tv)) {
     const os = (parseStateZip(r.addr) || {}).state || "?";
     const S = ensureState(os); S.processed++; S._orders.add(r.oid);
     if (r.card) {
