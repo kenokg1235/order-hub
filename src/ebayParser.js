@@ -75,6 +75,9 @@ export function parseEbayCsv(text) {
   if (hIdx < 0) throw new Error("Không nhận ra file eBay OrdersReport (thiếu cột 'Order Number').");
   const header = rows[hIdx].map(norm);
   const col = (name) => header.indexOf(norm(name));
+  // Chỉ coi là file eBay thật khi có các cột đặc trưng của eBay — sheet tự làm cũng hay có "Order Number".
+  if (!["ship to name", "ship to address 1", "item number", "sales record number"].some((n) => header.includes(n)))
+    throw new Error("Không phải file eBay OrdersReport.");
 
   const ci = {
     order: col("Order Number"),
@@ -177,6 +180,10 @@ export function parseOrderHubCsv(text) {
   const hasMarker = (r) => r.some((c) => { const n = norm(c); return n && HEAD_MARKERS.some((m) => n === m || n.includes(m)); });
   let hIdx = rows.findIndex(hasMarker);
   if (hIdx < 0) hIdx = 0;   // không rõ tiêu đề → coi hàng đầu là tiêu đề
+  // Sheet có 2 hàng tiêu đề liền nhau (vd hàng 1 "ACC, Hạn Ship, Order…", hàng 2 "Date Late, Acc, Order Number…")
+  // → dùng hàng tiêu đề SÁT dữ liệu nhất (hàng dưới thường khớp đúng cột dữ liệu).
+  while (hIdx + 1 < rows.length && hasMarker(rows[hIdx + 1]) && !rows[hIdx + 1].some(looksLikeOrderCode)
+         && !rows[hIdx + 1].some((c) => /^\s*https?:\/\//i.test(String(c || "")))) hIdx++;
   const header = rows[hIdx].map(norm);
   // Khớp tiêu đề theo keyword: ưu tiên KHỚP CHÍNH XÁC, sau đó CHỨA keyword (>=3 ký tự) — để quét
   // các tên cột viết tắt như "Order", "Add", "Hạn Ship", "Seller Note", "sl", "link", "size".
@@ -198,10 +205,10 @@ export function parseOrderHubCsv(text) {
     qty: find("SL", "Số lượng", "Quantity", "So luong"),
     product: find("Sản phẩm", "Product", "Item Title", "San pham", "SKU"),
     link: find("Link", "Link sản phẩm", "Đường link", "Duong link", "Link sp", "URL", "link1", "Link1", "Product link"),
-    size: find("Size", "Variation", "Size/Variation"),
+    size: find("Size", "Variation", "Size/Variation", "Color/Photo"),
     color: find("Màu", "Color", "Mau"),
     profit: find("Profit", "Lợi nhuận", "Loi nhuan"),
-    deadline: find("Thời hạn", "Deadline", "Ship By", "Hạn Ship", "Hạn", "Han"),
+    deadline: find("Thời hạn", "Deadline", "Ship By", "Hạn Ship", "Date Late", "Hạn", "Han"),
     note: find("Ghi chú", "Seller Note", "Note", "Note tổng", "Ghi chu"),
     itemNo: find("Item Number", "eBay Item Number", "Item No"),
   };
@@ -210,8 +217,8 @@ export function parseOrderHubCsv(text) {
   const colHasUrl = (c) => c >= 0 && rows.slice(hIdx + 1, hIdx + 60).some((r) => /^\s*https?:\/\//i.test(String(r[c] || "")));
   if (!colHasUrl(ci.link)) { const d = detectLinkColumn(rows, hIdx); if (d >= 0) ci.link = d; }
   if (ci.id < 0) throw new Error("Không tìm ra cột mã đơn — thêm tiêu đề 'ID Order' cho cột mã đơn.");
-  const get = (row, idx) => (idx >= 0 ? (row[idx] || "").trim() : "");
-  const dl = (v) => (/^\d{1,2}\s*\/\s*\d{1,2}$/.test(v) ? v.replace(/\s/g, "") : (toDDMM(v) || v));
+  const get = (row, idx) => (idx >= 0 ? (row[idx] || "").trim().replace(/\n\s*\n+/g, "\n") : "");   // bỏ dòng trống thừa trong ô
+  const dl =(v) => (/^\d{1,2}\s*\/\s*\d{1,2}$/.test(v) ? v.replace(/\s/g, "") : (toDDMM(v) || v));
   const out = [];
   let lastId = "", lastAddr = "", lastPhone = "", lastDeadline = "";   // fill-down cho đơn nhiều sản phẩm
   for (let r = hIdx + 1; r < rows.length; r++) {
