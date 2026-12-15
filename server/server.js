@@ -1967,6 +1967,7 @@ app.post("/api/card-requests", requireAuth, blockLister, (req, res) => {
   _cardReqCache = {};
   notify(cardManagersForRequester(req.user.id), "card-request", `🎴 Yêu cầu thẻ mới từ ${req.user.name}: ${form.content.slice(0, 80)}${reqNote ? ` — ${reqNote.slice(0, 80)}` : ""}`, "", userTeams(req.user.id));
   const auto = runAutoAssign();   // có thẻ kho cùng bang → cấp ngay
+  alertNotAutoAssigned(id);       // không cấp được → báo ngay cho Admin + người có quyền Kho thẻ
   res.json({ request: cardOut(db.prepare("SELECT * FROM card_requests WHERE id=?").get(id)), autoAssigned: auto > 0 && !!db.prepare("SELECT card_value FROM card_requests WHERE id=?").get(id).card_value });
 });
 
@@ -2016,7 +2017,7 @@ app.put("/api/card-requests/:id", requireAuth, blockLister, (req, res) => {
     notify([r.requester_id], "card-issued", `✅ Thẻ đã được cấp cho yêu cầu của bạn (xem ở mục Yêu cầu thẻ).`);
   if ("status" in b && b.status && b.status !== r.status)
     notify(cardManagersForRequester(r.requester_id), "card-status", `🔄 Trạng thái thẻ "${r.content || r.requester_name}" → ${b.status} (NV ${r.requester_name})`, "", userTeams(r.requester_id));
-  if ("content" in b && !r.card_value) runAutoAssign();   // sửa bang/zip → thử cấp lại từ kho
+  if ("content" in b && !r.card_value) { runAutoAssign(); if (b.content !== r.content) alertNotAutoAssigned(r.id); }   // sửa bang/zip → thử cấp lại từ kho, vẫn không được thì báo ngay
   const updated = db.prepare("SELECT * FROM card_requests WHERE id=?").get(r.id);
   res.json({ request: isManager ? cardOutFull(updated) : cardOut(updated) });
 });
@@ -2159,15 +2160,7 @@ function outOfCardTick() {
     }
   }
   if (!byUser.size) return;
-  // Thẻ trống cùng bang: ở Kho lưu trữ mà đủ gần → gợi ý chuyển kho; ở Kho auto → có thẻ nhưng quá xa.
-  const freeCards = db.prepare("SELECT state_zip, pool FROM card_stock WHERE COALESCE(recipient,'')='' AND card_value!=''").all()
-    .map((c) => ({ auto: c.pool === "auto", ...parseStateZipText(c.state_zip) })).filter((c) => c.state);
-  const hint = (state, waits) => {
-    const same = freeCards.filter((c) => c.state === state), max = maxMilesOf(state);
-    const store = same.filter((c) => !c.auto && waits.some((w) => cardNearEnough(state, w.zip, c.zip))).length;
-    const far = same.filter((c) => c.auto).length;
-    return (far ? ` — còn ${far} thẻ nhưng xa hơn ${max} dặm${same.some((c) => c.auto && !c.zip) ? " hoặc chưa ghi zip" : ""}` : "") + (store ? ` — Kho lưu trữ còn ${store} thẻ` : "");
-  };
+  const hint = outOfCardHint();
   const sentTo = new Set();
   for (const { chat, states } of byUser.values()) {
     if (sentTo.has(chat)) continue;   // 2 tài khoản chung 1 Telegram → gửi 1 lần
@@ -2177,6 +2170,33 @@ function outOfCardTick() {
     const lines = list.map(([s, w]) => `• ${stateName(s)}: ${w.length} yêu cầu (${w.slice(0, 5).map((x) => x.text).join(", ")}${w.length > 5 ? "…" : ""})${hint(s, w)}`);
     sendTelegram(chat, `⚠️ HẾT THẺ trong Kho auto cấp — ${total} yêu cầu đang chờ:\n${lines.join("\n")}`);
   }
+}
+// Gợi ý kèm báo hết thẻ. Thẻ trống cùng bang: ở Kho lưu trữ mà đủ gần → gợi ý chuyển kho; ở Kho auto → có thẻ nhưng quá xa.
+function outOfCardHint() {
+  const freeCards = db.prepare("SELECT state_zip, pool FROM card_stock WHERE COALESCE(recipient,'')='' AND card_value!=''").all()
+    .map((c) => ({ auto: c.pool === "auto", ...parseStateZipText(c.state_zip) })).filter((c) => c.state);
+  return (state, waits) => {
+    const same = freeCards.filter((c) => c.state === state), max = maxMilesOf(state);
+    const store = same.filter((c) => !c.auto && waits.some((w) => cardNearEnough(state, w.zip, c.zip))).length;
+    const far = same.filter((c) => c.auto).length;
+    return (far ? ` — còn ${far} thẻ nhưng xa hơn ${max} dặm${same.some((c) => c.auto && !c.zip) ? " hoặc chưa ghi zip" : ""}` : "") + (store ? ` — Kho lưu trữ còn ${store} thẻ` : "");
+  };
+}
+// Yêu cầu MỚI (hoặc vừa sửa nội dung) mà KHÔNG tự cấp được → báo NGAY (web + Telegram) cho Admin + người có quyền Kho thẻ.
+// Bỏ qua khi tự cấp đang tắt / nhân viên không được tự cấp (yêu cầu đó vốn cấp tay). Sau đó vẫn nhắc 15 phút/lần như cũ.
+function alertNotAutoAssigned(reqId) {
+  try {
+    if (!autoAssignEnabled()) return;
+    const r = db.prepare("SELECT * FROM card_requests WHERE id=?").get(reqId);
+    if (!r || r.card_value || r.status || autoCardOffUsers().has(r.requester_id)) return;
+    const { state, zip } = parseStateZipText(r.content);
+    if (state && pickStockCard(state, zip)) return;
+    const why = state
+      ? `Kho auto cấp không còn thẻ ${stateName(state)} phù hợp${outOfCardHint()(state, [{ zip }])}`
+      : "không đọc được bang trong nội dung yêu cầu";
+    const ids = db.prepare("SELECT id FROM users WHERE active=1 AND (role='Admin' OR can_card_stock=1)").all().map((u) => u.id);
+    notify(ids, "card-out", `⚠️ KHÔNG TỰ CẤP ĐƯỢC thẻ cho yêu cầu của ${r.requester_name}: "${String(r.content || "").slice(0, 60)}" — ${why}. Cần cấp tay hoặc thêm thẻ vào kho.`, "", userTeams(r.requester_id));
+  } catch (e) { console.error("alertNotAutoAssigned", e); }
 }
 setInterval(() => { try { outOfCardTick(); } catch (e) { console.error("outOfCardTick", e); } }, 15 * 60 * 1000);
 
