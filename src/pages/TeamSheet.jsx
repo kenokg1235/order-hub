@@ -9,6 +9,7 @@ import MultiFilter from "../MultiFilter.jsx";
 import HistoryModal from "../HistoryModal.jsx";
 import { fileToResizedDataUrl, imageFromPaste } from "../imageUtil.js";
 import { useCardDecrypt } from "../useLanKey.js";
+import { useFitHeight } from "../useFitHeight.js";
 import { prepareCardForSave, onLanKeyChange, lanKeyReady } from "../cardKeyLan.js";
 
 // Cột Sheet Con (đúng thứ tự header) + độ rộng mặc định — cho tính năng kéo giãn cột.
@@ -46,6 +47,7 @@ export default function TeamSheet({ currentUser, teams }) {
   const [timeSort, setTimeSort] = useState(SAVED.timeSort || "");               // "" | "desc" | "asc"
   const [historyFor, setHistoryFor] = useState(null);
   const [pinned, setPinned] = useState(SAVED.pinned !== false);
+  const fitRef = useFitHeight(pinned);
   const [freezeCols, setFreezeCols] = useState(Number.isFinite(SAVED.freezeCols) ? SAVED.freezeCols : 3);   // số cột ghim từ trái
   const [colLefts, setColLefts] = useState([]);
   const [resizeOn, setResizeOn] = useState(!!SAVED.resizeOn);   // bật kéo giãn độ rộng cột
@@ -498,7 +500,7 @@ export default function TeamSheet({ currentUser, teams }) {
       <datalist id="teamsites">{sites.map((s) => <option key={s} value={s} />)}</datalist>
       {resizeOn && <style>{`#ttbl td input:not([type=checkbox]),#ttbl td select,#ttbl td textarea{width:100%!important;box-sizing:border-box;min-width:0;}#ttbl tbody td{overflow:hidden;}${pinned ? "" : "#ttbl thead tr:first-child th{position:relative;}"}.colgrip{position:absolute;top:0;right:-3px;width:7px;height:100%;cursor:col-resize;z-index:9;}.colgrip:hover{background:var(--primary);opacity:.45;}`}</style>}
       <Pager />
-      <div className={"card" + (pinned ? " pinwrap" : "")} style={{ padding: 0, overflowX: "auto" }}>
+      <div ref={fitRef} className={"card" + (pinned ? " pinwrap" : "")} style={{ padding: 0, overflowX: "auto" }}>
         <table id="ttbl" ref={tableRef} className="tbl"
           style={resizeOn ? { tableLayout: "fixed", width: SHEET_COLS.reduce((s, c) => s + (colW[c.key] ?? c.w), 0), whiteSpace: "nowrap" } : { minWidth: 2130, whiteSpace: "nowrap" }}>
           {resizeOn && <colgroup>{SHEET_COLS.map((c) => <col key={c.key} style={{ width: (colW[c.key] ?? c.w) + "px" }} />)}</colgroup>}

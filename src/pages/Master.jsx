@@ -10,6 +10,7 @@ import { useImagePreview } from "../ImagePreview.jsx";
 import MultiFilter from "../MultiFilter.jsx";
 import HistoryModal from "../HistoryModal.jsx";
 import { fileToResizedDataUrl, imageFromPaste } from "../imageUtil.js";
+import { useFitHeight } from "../useFitHeight.js";
 
 // Sheet Tổng — Admin sees all + divides to teams; Lister sees only assigned stores.
 export default function Master({ currentUser, teams, refreshUser }) {
@@ -41,6 +42,7 @@ export default function Master({ currentUser, teams, refreshUser }) {
   const [editing, setEditing] = useState(null);
   const [historyFor, setHistoryFor] = useState(null);
   const [pinned, setPinned] = useState(saved.pinned ?? true);
+  const fitRef = useFitHeight(pinned);
   const [freezeCols, setFreezeCols] = useState(saved.freezeCols ?? 1);   // số cột ghim từ trái
   useEffect(() => {
     try { localStorage.setItem(filterKey, JSON.stringify({ cf, q, deadlineSort, stateSort, pinned, freezeCols })); } catch {}
@@ -532,7 +534,7 @@ export default function Master({ currentUser, teams, refreshUser }) {
 
       {colStyle && <style>{colStyle}</style>}
       <Pager />
-      <div className={"card" + (pinned ? " pinwrap" : "")} style={{ padding: 0, overflowX: "auto" }}>
+      <div ref={fitRef} className={"card" + (pinned ? " pinwrap" : "")} style={{ padding: 0, overflowX: "auto" }}>
         <table id="mtbl" ref={tableRef} className="tbl" style={{ minWidth: 1850, whiteSpace: "nowrap" }}>
           <thead><tr>
             {canSelect && <th><input type="checkbox" checked={allSelected} onChange={toggleAll} title="Chọn tất cả (đang lọc)" /></th>}
