@@ -60,17 +60,42 @@ export default function CardStock({ currentUser }) {
     setCopiedId(s.id); setTimeout(() => setCopiedId(""), 1500);
   }
 
+  // Số thẻ (13–19 chữ số, cho phép cách/gạch) trong 1 dòng thẻ — để so TRÙNG dù phần còn lại của dòng khác.
+  const cardNum = (t) => { const s = String(t || ""); const m = s.match(/(?<!\d)\d{13,19}(?!\d)/) || s.match(/(?<!\d)(?:\d{4}([ -])\d{4}\1\d{4}\1\d{1,7}|\d{4}([ -])\d{6}\2\d{5})(?!\d)/); return m ? m[0].replace(/\D/g, "") : ""; };
+  // Số thẻ đang có trong kho (giải mã trong trình duyệt; không có khóa thì bỏ qua — máy chủ vẫn chặn mã trùng y hệt).
+  async function stockNums(exceptId = "") {
+    const m = new Map();
+    for (const s of stock) {
+      if (!s.card || s.id === exceptId) continue;
+      const n = cardNum(await readCardText(s.card));
+      if (n && !m.has(n)) m.set(n, s);
+    }
+    return m;
+  }
+  const tail4 = (n) => "…" + n.slice(-4);
+
   async function doAdd() {
-    const lines = addText.split("\n").map((x) => x.trim()).filter(Boolean);
-    if (!lines.length) { setErr("Nhập ít nhất 1 thẻ"); return; }
+    const all = addText.split("\n").map((x) => x.trim()).filter(Boolean);
+    if (!all.length) { setErr("Nhập ít nhất 1 thẻ"); return; }
     setBusy(true); setErr("");
     try {
+      // Bỏ thẻ TRÙNG: đã có trong kho hoặc lặp lại trong danh sách đang dán.
+      const have = await stockNums(), seen = new Set(), dups = [], lines = [];
+      for (let i = 0; i < all.length; i++) {
+        const n = cardNum(await readCardText(all[i]));
+        if (n && (have.has(n) || seen.has(n))) { dups.push(`dòng ${i + 1} (${tail4(n)}${have.has(n) ? "" : " lặp lại"})`); continue; }
+        if (n) seen.add(n);
+        lines.push(all[i]);
+      }
+      const dupMsg = dups.length ? ` ⛔ Bỏ qua ${dups.length} thẻ TRÙNG đã có trong kho: ${dups.join(", ")}.` : "";
+      if (!lines.length) { setErr("⛔ Không thêm — tất cả thẻ đều TRÙNG với thẻ đã có trong kho:" + dupMsg.replace(/^.*?:/, "")); return; }
       const rows = [];
       for (const line of lines) rows.push({ card: await prepareCardForSave(line), stateZip: await stateZipOfCard(line), note: addNote.trim(), pool: addPool });
       const noSz = rows.filter((x) => !x.stateZip).length;
       const r = await api.post("/api/card-stock", { rows });
       setAddText(""); setAddNote("");
-      setErr(`✓ Đã thêm ${r.added} thẻ vào kho.${noSz ? ` ${noSz} thẻ không đọc được bang + zip — điền tay trong bảng.` : ""}${r.autoAssigned ? ` Tự cấp ${r.autoAssigned} thẻ cho yêu cầu đang chờ cùng bang.` : ""}`); setTimeout(() => setErr(""), noSz ? 10000 : 4000);
+      const srvDup = r.duplicates ? ` ⛔ Bỏ qua thêm ${r.duplicates} thẻ trùng.` : "";
+      setErr(`✓ Đã thêm ${r.added} thẻ vào kho.${dupMsg}${srvDup}${noSz ? ` ${noSz} thẻ không đọc được bang + zip — điền tay trong bảng.` : ""}${r.autoAssigned ? ` Tự cấp ${r.autoAssigned} thẻ cho yêu cầu đang chờ cùng bang.` : ""}`); setTimeout(() => setErr(""), noSz || dupMsg || srvDup ? 15000 : 4000);
       load();
     } catch (e) {
       if (e.code === "NO_LAN_KEY") setErr("Cần khóa thẻ (ở văn phòng hoặc đã nhập khóa) để nhập số thật — hoặc dán MÃ đã mã hóa.");
@@ -111,6 +136,8 @@ export default function CardStock({ currentUser }) {
     if (!raw) { setErr("Nhập số thẻ"); oneCardRef.current?.focus(); return; }
     setBusy(true); setErr("");
     try {
+      const n = cardNum(await readCardText(raw));
+      if (n && (await stockNums()).has(n)) { setErr(`⛔ Thẻ ${tail4(n)} đã có trong kho — không thêm.`); return; }
       const r = await api.post("/api/card-stock", { rows: [{ card: await prepareCardForSave(raw), stateZip: one.stateZip.trim() || await stateZipOfCard(raw), note: one.note.trim(), pool: addPool }] });
       setOneState((p) => ({ ...p, card: "", stateZip: "" })); oneAuto.current = ""; setOneInfo(null);
       setErr(r.autoAssigned ? "✓ Đã thêm 1 thẻ — và tự cấp ngay cho yêu cầu đang chờ cùng bang." : "✓ Đã thêm 1 thẻ vào kho."); setTimeout(() => setErr(""), 3000);
@@ -133,6 +160,8 @@ export default function CardStock({ currentUser }) {
     if (raw === "" && s.card && isLockedText(cardText(s.card))) return;   // ô khóa để trống → giữ thẻ cũ
     if (raw === cardText(s.card)) return;
     try {
+      const n = cardNum(await readCardText(raw));
+      if (n && (await stockNums(s.id)).has(n)) { setErr(`⛔ Thẻ ${tail4(n)} đã có trong kho — không đổi.`); load(); return; }
       const sz = s.stateZip ? "" : await stateZipOfCard(raw);   // ô Bang + Zip còn trống → điền luôn theo thẻ mới
       saveStock(s.id, { card: await prepareCardForSave(raw), ...(sz ? { stateZip: sz } : {}) });
     }

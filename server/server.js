@@ -2323,13 +2323,18 @@ app.post("/api/card-stock", requireAuth, (req, res) => {
   const b = req.body || {};
   const list = Array.isArray(b.rows) ? b.rows : [{ card: b.card, note: b.note, stateZip: b.stateZip }];
   const ins = db.prepare("INSERT INTO card_stock (id,card_value,note,state_zip,pool,recipient,assigned_at,created_by,created_at) VALUES (?,?,?,?,?,?,0,?,?)");
-  let added = 0, now = Date.now();
+  const inStock = db.prepare("SELECT 1 FROM card_stock WHERE card_value=? LIMIT 1");
+  let added = 0, duplicates = 0, now = Date.now();
+  const seen = new Set();
   const tx = db.transaction((rows) => {
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i] || {};
       const card = String(r.card || "").trim();
       if (!card) continue;
       if (plaintextCard({ card })) return "PLAINTEXT";
+      // Thẻ TRÙNG (đã có trong kho, hoặc lặp lại trong cùng lượt) → không thêm.
+      if (seen.has(card) || inStock.get(card)) { duplicates++; continue; }
+      seen.add(card);
       ins.run(newId("stk"), card, String(r.note || ""), fixStateByZip(r.stateZip),
         (r.pool || b.pool) === "auto" ? "auto" : "store", "", req.user.id, now + (rows.length - i));
       added++;
@@ -2337,8 +2342,9 @@ app.post("/api/card-stock", requireAuth, (req, res) => {
   });
   const bad = tx(list);
   if (bad === "PLAINTEXT") return res.status(400).json({ error: "Thẻ phải ở dạng mã hóa — cần ở văn phòng (có khóa) hoặc đã nhập khóa." });
+  if (!added && duplicates) return res.status(409).json({ error: duplicates > 1 ? `Cả ${duplicates} thẻ đã có trong kho — không thêm.` : "Thẻ này đã có trong kho — không thêm.", duplicates });
   const autoAssigned = added ? runAutoAssign() : 0;   // thẻ mới vào kho → cấp cho yêu cầu đang chờ cùng bang
-  res.json({ ok: true, added, autoAssigned });
+  res.json({ ok: true, added, duplicates, autoAssigned });
 });
 
 // Điền bang + zip cho NHIỀU thẻ kho một lượt (trình duyệt đọc từ nội dung thẻ, máy chủ chỉ nhận bang + zip).
@@ -2368,6 +2374,8 @@ app.put("/api/card-stock/:id", requireAuth, (req, res) => {
   if (!r) return res.status(404).json({ error: "Không tìm thấy thẻ" });
   const b = req.body || {};
   if (plaintextCard(b)) return res.status(400).json({ error: "Thẻ phải ở dạng mã hóa." });
+  if ("card" in b && String(b.card || "").trim() && db.prepare("SELECT 1 FROM card_stock WHERE card_value=? AND id!=? LIMIT 1").get(String(b.card).trim(), r.id))
+    return res.status(409).json({ error: "Thẻ này đã có trong kho — không đổi." });
   const sets = [], vals = [];
   if ("card" in b) { sets.push("card_value=?"); vals.push(String(b.card || "").trim()); }
   if ("note" in b) { sets.push("note=?"); vals.push(String(b.note || "")); }
