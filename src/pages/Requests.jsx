@@ -3,7 +3,7 @@ import { api } from "../api.js";
 import { Button, Badge } from "../ui.jsx";
 import { useCardDecrypt } from "../useLanKey.js";
 import StateZipInput from "../StateZipInput.jsx";
-import { readStateZip, stateZipText } from "../../server/us-states.js";
+import { readStateZip, stateZipText, stateName } from "../../server/us-states.js";
 
 // Bang + Zip + Note của 1 yêu cầu đã gửi. Chỉ lưu khi bấm Lưu (đổi bang rồi mới đổi zip → tránh tự cấp nhầm giữa chừng).
 function RequestFields({ r, onSave }) {
@@ -49,6 +49,57 @@ function RequestFields({ r, onSave }) {
           <Button sm onClick={reset} disabled={busy}>Hủy</Button>
         </div>
       )}
+    </div>
+  );
+}
+
+// 📍 Theo bang: đơn chưa xử lý (team mình / toàn công ty) + thẻ còn trống ở Kho auto cấp. Bấm 1 dòng → điền bang vào ô tạo yêu cầu.
+function StateBoard({ onPick }) {
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState("");
+  const [q, setQ] = useState("");
+  async function load() { try { setD(await api.get("/api/card-requests/state-board")); setErr(""); } catch (e) { setErr(e.message); } }
+  useEffect(() => { load(); const t = setInterval(() => { if (!document.hidden) load(); }, 30000); return () => clearInterval(t); }, []);
+  const rows = (d?.rows || []).filter((r) => !q.trim() || (r.state + " " + stateName(r.state)).toLowerCase().includes(q.trim().toLowerCase()));
+  return (
+    <div className="card" style={{ padding: 12, position: "sticky", top: 10, maxHeight: "calc(100vh - 40px)", display: "flex", flexDirection: "column" }}>
+      <div className="row" style={{ gap: 6, alignItems: "center", marginBottom: 4 }}>
+        <b>📍 Theo bang</b>
+        <div className="spacer" />
+        <Button sm onClick={load} title="Tải lại">↻</Button>
+      </div>
+      <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
+        Đơn chưa xử lý {d?.scope === "team" ? "của team bạn" : "toàn công ty"} + thẻ còn trống ở 🤖 Kho auto cấp. Bấm 1 bang để điền vào ô yêu cầu.
+      </div>
+      {d && <div className="row" style={{ gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
+        <Badge color="blue">📦 {d.totalPending} đơn chưa xử lý</Badge>
+        <Badge color="green">🤖 {d.totalAuto} thẻ auto</Badge>
+      </div>}
+      <input className="input" placeholder="Tìm bang…" value={q} onChange={(e) => setQ(e.target.value)} style={{ marginBottom: 8 }} />
+      {err && <div style={{ color: "var(--red)", fontSize: 13 }}>{err}</div>}
+      <div style={{ overflowY: "auto", flex: 1 }}>
+        <table className="tbl" style={{ width: "100%", fontSize: 13 }}>
+          <thead><tr>
+            <th>Bang</th>
+            <th style={{ textAlign: "right" }} title="Đơn chưa Đã Up/Cancel và chưa dòng mua nào có Trạng thái xử lý">📦 Đơn chưa xử lý</th>
+            <th style={{ textAlign: "right" }} title="Thẻ còn trống (chưa giao ai) ở Kho auto cấp, cùng bang">🤖 Thẻ auto</th>
+          </tr></thead>
+          <tbody>
+            {rows.map((r) => {
+              const short = r.pending > r.auto;
+              return (
+                <tr key={r.state} style={{ cursor: "pointer" }} onClick={() => onPick(stateName(r.state) || r.state)} title="Bấm để điền bang này vào ô tạo yêu cầu">
+                  <td><b>{r.state}</b> <span className="muted" style={{ fontSize: 12 }}>{stateName(r.state)}</span></td>
+                  <td style={{ textAlign: "right" }}>{r.pending || <span className="muted">0</span>}</td>
+                  <td style={{ textAlign: "right", color: short ? "var(--red)" : r.auto ? "var(--green)" : undefined, fontWeight: short || r.auto ? 600 : 400 }}
+                    title={short ? "Ít thẻ auto hơn số đơn chưa xử lý" : ""}>{r.auto}</td>
+                </tr>
+              );
+            })}
+            {d && !rows.length && <tr><td colSpan={3} className="muted">Không có dữ liệu.</td></tr>}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -158,7 +209,8 @@ export default function Requests({ currentUser }) {
   }), { completed: 0, profit: 0, balance: 0 });
 
   return (
-    <div style={{ maxWidth: 720 }}>
+    <div style={{ display: "flex", gap: 20, alignItems: "flex-start", flexWrap: "wrap" }}>
+    <div style={{ maxWidth: 720, flex: "1 1 520px", minWidth: 0 }}>
       <div className="row" style={{ marginBottom: 4, flexWrap: "wrap", gap: 8, alignItems: "center" }}>
         <h2 style={{ margin: 0 }}>Yêu cầu thẻ</h2>
         <div className="spacer" />
@@ -246,6 +298,10 @@ export default function Requests({ currentUser }) {
           </div>
         </div>
       ))}
+    </div>
+    <div style={{ flex: "0 1 340px", minWidth: 260 }}>
+      <StateBoard onPick={(name) => setNewSz((cur) => { const z = (String(cur).match(/\d{5}/) || [""])[0]; return z ? name + " " + z : name; })} />
+    </div>
     </div>
   );
 }

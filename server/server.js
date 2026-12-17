@@ -2403,6 +2403,36 @@ const parseStateZip = (addr) => {
 // 🧮 THẺ CẦN CHUẨN BỊ theo bang = đơn chưa xử lý × (thẻ/đơn theo lịch sử) − thẻ trống trong kho.
 // Thẻ/đơn của 1 bang = số thẻ đã dùng trên các đơn bang đó ÷ số đơn bang đó đã note "Đã xử lý" trong N ngày gần nhất.
 // Bang ít dữ liệu (< 5 đơn) → dùng tỉ lệ chung của mọi bang.
+// 📍 Bảng cho NHÂN VIÊN (trang Yêu cầu thẻ): theo bang — số đơn CHƯA XỬ LÝ + số thẻ còn trống ở 🤖 Kho auto cấp.
+// Admin / quản lý kho thẻ xem đơn toàn công ty; nhân viên khác chỉ đơn của team mình. Không trả nội dung thẻ.
+let _stateBoardCache = {};
+app.get("/api/card-requests/state-board", requireAuth, blockLister, (req, res) => {
+  const all = req.user.role === "Admin" || isCardManager(req.user);
+  const teams = all ? null : [...(req.user.teamIds || [])].sort();
+  const key = teams ? teams.join(",") : "*", now = Date.now(), c = _stateBoardCache[key];
+  if (c && now - c.at < 20000) return res.json(c.payload);
+  const pending = {};
+  if (!teams || teams.length) {
+    const tq = teams ? ` AND o.team IN (${teams.map(() => "?").join(",")})` : "";
+    for (const o of db.prepare(`SELECT o.address FROM orders o
+        WHERE COALESCE(o.master_status,'') NOT IN ('Đã Up','Đã Cancel')
+          AND NOT EXISTS (SELECT 1 FROM purchases p WHERE p.order_id=o.id AND COALESCE(p.process_status,'')!='')${tq}`).all(...(teams || []))) {
+      const st = (parseStateZip(o.address) || {}).state; if (st) pending[st] = (pending[st] || 0) + 1;
+    }
+  }
+  const auto = {};
+  for (const k of db.prepare("SELECT state_zip FROM card_stock WHERE COALESCE(recipient,'')='' AND card_value!='' AND pool='auto'").all()) {
+    const st = parseStateZipText(k.state_zip).state; if (st) auto[st] = (auto[st] || 0) + 1;
+  }
+  const rows = [...new Set([...Object.keys(pending), ...Object.keys(auto)])]
+    .map((st) => ({ state: st, pending: pending[st] || 0, auto: auto[st] || 0 }))
+    .sort((a, b) => b.pending - a.pending || b.auto - a.auto || a.state.localeCompare(b.state));
+  const payload = { scope: teams ? "team" : "all", rows,
+    totalPending: rows.reduce((a, r) => a + r.pending, 0), totalAuto: rows.reduce((a, r) => a + r.auto, 0) };
+  _stateBoardCache[key] = { at: now, payload };
+  res.json(payload);
+});
+
 app.get("/api/card-stock/prep-stats", requireAuth, (req, res) => {
   if (!isCardManager(req.user)) return res.status(403).json({ error: "Không có quyền" });
   const days = Math.min(180, Math.max(7, Number(req.query.days) || 30));
