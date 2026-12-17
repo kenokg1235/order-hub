@@ -487,7 +487,7 @@ function StateStats({ stockRev }) {
       {open && (<>
         <div className="muted" style={{ fontSize: 12, padding: "8px 16px 0" }}>
           Đơn <b>chưa xử lý</b> = chưa Đã Up / Đã Cancel và chưa có <b>Trạng thái xử lý</b>. Bang/Zip lấy từ Address của đơn. Bấm vào một bang để xem Zip code.
-          Cột <b>Thẻ kho trống</b> đếm thẻ chưa giao có Bang + Zip trùng.
+          Cột <b>Thẻ kho auto</b> đếm thẻ còn trống (chưa giao) ở 🤖 Kho auto cấp có Bang + Zip trùng — không tính Kho lưu trữ.
           <br />Cột <b>Cấp thẻ xa tối đa</b>: thẻ cùng bang nhưng cách zip yêu cầu xa hơn số dặm này thì không tự cấp và báo thiếu thẻ. <b>Để trống = không giới hạn.</b> Khoảng cách là ước lượng theo vùng 3 số đầu zip (1 dặm ≈ 1,6 km).
         </div>
         {saved && <div style={{ color: "var(--green)", padding: "8px 16px 0", fontSize: 13 }}>{saved}</div>}
@@ -500,7 +500,7 @@ function StateStats({ stockRev }) {
                 <th style={{ textAlign: "left" }}>Bang</th>
                 <th style={{ textAlign: "right", width: 110 }}>Số đơn</th>
                 <th style={{ textAlign: "right", width: 110 }}>Số zip</th>
-                <th style={{ textAlign: "right", width: 130 }}>Thẻ kho trống</th>
+                <th style={{ textAlign: "right", width: 130 }}>Thẻ kho auto</th>
                 <th style={{ textAlign: "right", width: 170 }}>Cấp thẻ xa tối đa (dặm)</th>
               </tr></thead>
               <tbody>

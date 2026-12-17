@@ -2480,9 +2480,9 @@ app.get("/api/card-stock/state-stats", requireAuth, (req, res) => {
   const orders = db.prepare(`SELECT o.id, o.address FROM orders o
     WHERE COALESCE(o.master_status,'') NOT IN ('Đã Up','Đã Cancel')
       AND NOT EXISTS (SELECT 1 FROM purchases p WHERE p.order_id=o.id AND COALESCE(p.process_status,'')!='')`).all();
-  // Thẻ kho còn trống (chưa ghim người nhận), Bang + Zip nhập tay dạng "CA 90001".
+  // Thẻ còn trống (chưa ghim người nhận) ở 🤖 KHO AUTO CẤP, Bang + Zip nhập tay dạng "CA 90001".
   const freeState = {}, freeZip = {};
-  for (const c of db.prepare("SELECT state_zip FROM card_stock WHERE COALESCE(recipient,'')='' AND COALESCE(state_zip,'')!=''").all()) {
+  for (const c of db.prepare("SELECT state_zip FROM card_stock WHERE COALESCE(recipient,'')='' AND COALESCE(state_zip,'')!='' AND card_value!='' AND pool='auto'").all()) {
     const { state: st, zip: zp } = parseStateZipText(c.state_zip);   // đọc được cả "TX 77001" lẫn "Texas 77001"
     if (st) freeState[st] = (freeState[st] || 0) + 1;
     if (st && zp) freeZip[st + "|" + zp] = (freeZip[st + "|" + zp] || 0) + 1;
