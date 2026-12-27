@@ -5,6 +5,7 @@ import { parseEbayCsv, parseOrderHubCsv } from "../ebayParser.js";
 import { buildOrderCsv, parseUpdateCsv, DEFAULT_EXPORT_KEYS } from "../orderColumns.js";
 import { rowBg } from "../statusColors.js";
 import { compareState } from "../usState.js";
+import { deadlineDate, deadlineKey, deadlineYearHint } from "../../server/deadline.js";
 import { useFormulaBar } from "../useFormulaBar.jsx";
 import { useImagePreview } from "../ImagePreview.jsx";
 import MultiFilter from "../MultiFilter.jsx";
@@ -257,13 +258,12 @@ export default function Master({ currentUser, teams, refreshUser }) {
     });
   }, [orders, q, cf]);
 
-  // Optional sort by deadline (DD/MM). Empty deadlines always go last.
-  const deadlineKey = (d) => { const m = String(d || "").match(/(\d{1,2})\s*\/\s*(\d{1,2})/); return m ? (+m[2]) * 100 + (+m[1]) : Infinity; };
+  // Optional sort by deadline (DD/MM, năm suy theo ngày tạo đơn). Empty deadlines always go last.
   const displayed = useMemo(() => {
     if (stateSort) return [...filtered].sort((a, b) => compareState(a, b, stateSort));
     if (!deadlineSort) return filtered;
     return [...filtered].sort((a, b) => {
-      const va = deadlineKey(a.deadline), vb = deadlineKey(b.deadline);
+      const va = deadlineKey(a.deadline, a.createdAt), vb = deadlineKey(b.deadline, b.createdAt);
       if (va === Infinity && vb === Infinity) return 0;
       if (va === Infinity) return 1;
       if (vb === Infinity) return -1;
@@ -685,9 +685,10 @@ export default function Master({ currentUser, teams, refreshUser }) {
                 </td>
                 <td>
                   {ro ? (o.deadline || <span className="muted">—</span>)
-                    : <DeadlineCell value={o.deadline}
+                    : <DeadlineCell value={o.deadline} refTs={o.createdAt}
                         bind={cellProps("Thời hạn", (v) => { if (v !== o.deadline) patch(o.id, { deadline: v }); })}
                         onPick={(v) => patch(o.id, { deadline: v })} />}
+                  {deadlineYearHint(o.deadline, o.createdAt) && <div className="muted" style={{ fontSize: 11 }}>năm {deadlineYearHint(o.deadline, o.createdAt)}</div>}
                 </td>
                 <td>
                   <input className="input" style={{ padding: "4px 6px", width: 150, background: roBg }} defaultValue={o.masterNote} readOnly={ro} placeholder="ghi chú…"
@@ -796,7 +797,9 @@ function TruncCell({ text, w = 120, onShow }) {
 }
 
 // Deadline cell: free-text DD/MM + a 📅 button that opens the native date picker.
-function DeadlineCell({ value, bind, onPick }) {
+function DeadlineCell({ value, refTs, bind, onPick }) {
+  const d0 = deadlineDate(value, refTs), p2 = (n) => String(n).padStart(2, "0");
+  const iso = d0 ? `${d0.getFullYear()}-${p2(d0.getMonth() + 1)}-${p2(d0.getDate())}` : "";   // lịch mở đúng tháng + năm của hạn
   const dateRef = useRef(null);
   const textRef = useRef(null);
   const openPicker = () => {
@@ -814,7 +817,7 @@ function DeadlineCell({ value, bind, onPick }) {
     <div style={{ display: "flex", gap: 3, alignItems: "center" }}>
       <input ref={textRef} type="text" className="input" style={{ width: 64, padding: "4px 6px" }}
         defaultValue={value} placeholder="DD/MM" {...bind} />
-      <input ref={dateRef} type="date" tabIndex={-1} aria-hidden="true"
+      <input key={iso} ref={dateRef} type="date" defaultValue={iso} tabIndex={-1} aria-hidden="true"
         style={{ width: 1, height: 1, opacity: 0, padding: 0, border: 0, pointerEvents: "none" }} onChange={onDate} />
       <button type="button" className="btn sm" style={{ padding: "3px 7px" }} title="Chọn từ lịch" onClick={openPicker}>📅</button>
     </div>

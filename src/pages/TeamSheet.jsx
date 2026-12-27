@@ -3,6 +3,7 @@ import { api } from "../api.js";
 import { Button, Badge } from "../ui.jsx";
 import { rowBg } from "../statusColors.js";
 import { compareState } from "../usState.js";
+import { deadlineKey, deadlineYearHint } from "../../server/deadline.js";
 import { useFormulaBar } from "../useFormulaBar.jsx";
 import { useImagePreview } from "../ImagePreview.jsx";
 import MultiFilter from "../MultiFilter.jsx";
@@ -199,8 +200,7 @@ export default function TeamSheet({ currentUser, teams }) {
     });
   }, [orders, filter, teamFilter, currentUser.id, q, cf, rev]);
 
-  // Optional sort by deadline (DD/MM). Empty deadlines always go last.
-  const deadlineKey = (d) => { const m = String(d || "").match(/(\d{1,2})\s*\/\s*(\d{1,2})/); return m ? (+m[2]) * 100 + (+m[1]) : Infinity; };
+  // Optional sort by deadline (DD/MM, năm suy theo ngày tạo đơn). Empty deadlines always go last.
   const amountOf = (o) => (o.purchases || []).reduce((s, p) => s + (Number(p.amount) || 0), 0);   // tổng số tiền của đơn
   const timeOf = (o) => Math.max(0, ...(o.purchases || []).map((p) => Number(p.orderTime) || 0));   // đơn nhiều dòng thẻ: lấy Time mới nhất
   const displayed = useMemo(() => {
@@ -213,7 +213,7 @@ export default function TeamSheet({ currentUser, teams }) {
     if (amountSort) return [...list].sort((a, b) => amountSort === "asc" ? amountOf(a) - amountOf(b) : amountOf(b) - amountOf(a));
     if (!deadlineSort) return list;
     return [...list].sort((a, b) => {
-      const va = deadlineKey(a.deadline), vb = deadlineKey(b.deadline);
+      const va = deadlineKey(a.deadline, a.createdAt), vb = deadlineKey(b.deadline, b.createdAt);
       if (va === Infinity && vb === Infinity) return 0;
       if (va === Infinity) return 1;
       if (vb === Infinity) return -1;
@@ -634,7 +634,7 @@ export default function TeamSheet({ currentUser, teams }) {
                       ? <span title="Đơn nhiều sản phẩm — chú ý!" style={{ background: "#fff3cd", color: "var(--red)", fontWeight: 800, fontSize: 15, padding: "2px 9px", borderRadius: 20, border: "1.5px solid var(--red)", whiteSpace: "nowrap" }}>⚠ ×{o.qty}</span>
                       : o.qty}</td>
                     <td rowSpan={span}>{o.profit ? `$${o.profit}` : ""}</td>
-                    <td rowSpan={span}>{o.deadline || <span className="muted">—</span>}</td>
+                    <td rowSpan={span}>{o.deadline || <span className="muted">—</span>}{deadlineYearHint(o.deadline, o.createdAt) && <div className="muted" style={{ fontSize: 11 }}>năm {deadlineYearHint(o.deadline, o.createdAt)}</div>}</td>
                     <td rowSpan={span} style={{ maxWidth: 160, whiteSpace: "normal", fontSize: 12 }}>{o.masterNote || <span className="muted">—</span>}</td>
                     <td rowSpan={span}>
                       <input className="input" style={{ padding: "4px 6px", width: 140 }} defaultValue={o.staffNote} placeholder="note gửi Lister…"

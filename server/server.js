@@ -27,6 +27,7 @@ import {
 } from "./auth.js";
 import { registerSalaryRoutes } from "./salary.js";
 import { US_STATES, stateFromZip, readStateZip, stateZipText, expandStateZip, fixStateByZip, stateName } from "./us-states.js";
+import { deadlineDate } from "./deadline.js";
 import { zipMiles } from "./zip-distance.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1848,25 +1849,30 @@ app.post("/api/telegram/test-send", requireAuth, async (req, res) => {
   res.json({ ok: false, enabled: !!tg.enabled, error: r.description || r.error || "Gửi thất bại" });
 });
 
-// Overdue check — notify assignee + admins once per order when past deadline (DD/MM).
+// Overdue check — notify assignee + admins once per order when past deadline (DD/MM; năm suy theo ngày tạo đơn).
 function checkOverdue() {
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const orders = db.prepare(
     "SELECT * FROM orders WHERE overdue_notified=0 AND deadline!='' AND master_status NOT IN ('Đã Up','Đã Cancel')").all();
   for (const o of orders) {
-    const m = String(o.deadline).match(/(\d{1,2})\s*\/\s*(\d{1,2})/);
-    if (!m) continue;
-    const day = +m[1], mon = +m[2];
-    if (!day || !mon || mon > 12 || day > 31) continue;
-    const dl = new Date(today.getFullYear(), mon - 1, day);
-    if (dl < today) {
+    const dl = deadlineDate(o.deadline, o.created_at);
+    if (dl && dl < today) {
       // Oversight goes to the store's Lister(s); if the store has none, fall back to Admins.
       const listers = listersForStore(o.store, o.listed_by);
       const oversight = listers.length ? listers : adminIds();
       notify([o.claimed_by, ...oversight], "overdue", `⏰ Đơn ${o.id} (${o.store}) đã QUÁ HẠN xử lý: ${o.deadline}`, "", o.team ? [o.team] : []);
       db.prepare("UPDATE orders SET overdue_notified=1 WHERE id=?").run(o.id);
     }
+  }
+}
+// Đơn từng bị báo quá hạn NHẦM NĂM (hạn tháng 1 năm sau) → gỡ dấu "đã báo" để đến hạn thật vẫn được báo.
+{
+  const n = new Date(), today = new Date(n.getFullYear(), n.getMonth(), n.getDate());
+  const clear = db.prepare("UPDATE orders SET overdue_notified=0 WHERE id=?");
+  for (const o of db.prepare("SELECT id, deadline, created_at FROM orders WHERE overdue_notified=1 AND master_status NOT IN ('Đã Up','Đã Cancel')").all()) {
+    const dl = deadlineDate(o.deadline, o.created_at);
+    if (dl && dl >= today) clear.run(o.id);
   }
 }
 setInterval(checkOverdue, 10 * 60 * 1000);
