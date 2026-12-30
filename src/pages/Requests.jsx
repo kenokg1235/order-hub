@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
 import { Button, Badge } from "../ui.jsx";
 import { useCardDecrypt } from "../useLanKey.js";
+import { cardStatusColor, textOn } from "../statusColors.js";
 import StateZipInput from "../StateZipInput.jsx";
 import { readStateZip, stateZipText, stateName } from "../../server/us-states.js";
 
@@ -116,6 +117,9 @@ export default function Requests({ currentUser }) {
   const [cardStatuses, setCardStatuses] = useState([]);
   const [lockStatuses, setLockStatuses] = useState([]);   // thẻ hợp lệ
   const [errorStatuses, setErrorStatuses] = useState([]); // thẻ lỗi
+  const [statusColors, setStatusColors] = useState({});     // màu trạng thái (Cấu hình) — chung với trang Mua thẻ
+  const colorOf = (st) => cardStatusColor(st, { colors: statusColors, ok: lockStatuses, error: errorStatuses });
+  const statusOpt = (s) => { const c = colorOf(s); return <option key={s} value={s} style={{ background: c, color: textOn(c) }}>{s}</option>; };
   const isLocked = (st) => !isAdmin && lockStatuses.map((s) => s.toLowerCase()).includes(String(st || "").toLowerCase());
   const otherStatuses = cardStatuses.filter((s) => ![...lockStatuses, ...errorStatuses].map((x) => x.toLowerCase()).includes(s.toLowerCase()));
   const [newSz, setNewSz] = useState("");
@@ -150,6 +154,7 @@ export default function Requests({ currentUser }) {
       setCardStatuses(s.cardStatuses || []);
       setLockStatuses(s.cardCountStatuses || []);
       setErrorStatuses(s.cardErrorStatuses || []);
+      setStatusColors(s.statusColors || {});
     } catch {}
     try { const mo = await api.get("/api/months"); setActiveMonth(mo.activeMonth || ""); setMonth((c) => c || mo.activeMonth || "all"); } catch {}
   }
@@ -252,8 +257,10 @@ export default function Requests({ currentUser }) {
           <Button sm disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>Sau ›</Button>
         </div>
       )}
-      {paged.map((r) => (
-        <div key={r.id} className="card" style={{ marginBottom: 12 }}>
+      {paged.map((r) => {
+        const sc = colorOf(r.status);
+        return (
+        <div key={r.id} className="card" style={{ marginBottom: 12, ...(sc ? { borderLeft: `6px solid ${sc}`, background: `color-mix(in srgb, ${sc} 12%, #fff)` } : {}) }}>
           <div className="row" style={{ marginBottom: 8 }}>
             <b>Yêu cầu</b>
             <span className="badge blue">{r.code}</span>
@@ -276,16 +283,16 @@ export default function Requests({ currentUser }) {
             </div>
             <div className="row" style={{ gap: 6 }}>
               <span className="muted">Trạng thái:</span>
-              <select className="input" style={{ padding: "5px 8px", maxWidth: 170 }} value={r.status}
+              <select className="input" style={{ padding: "5px 8px", maxWidth: 170, ...(sc ? { background: sc, color: textOn(sc), fontWeight: 700 } : {}) }} value={r.status}
                 title={isLocked(r.status) ? "Đã chốt bill — chỉ đổi giữa Live/Sai bill (Admin mới đổi khác)" : ""}
                 onChange={(e) => update(r.id, { status: e.target.value })}>
                 {isLocked(r.status) ? (
-                  lockStatuses.map((s) => <option key={s} value={s}>{s}</option>)
+                  lockStatuses.map(statusOpt)
                 ) : (<>
-                  <option value="">— trống —</option>
-                  {lockStatuses.length > 0 && <optgroup label="🟢 Thẻ hợp lệ">{lockStatuses.map((s) => <option key={s} value={s}>{s}</option>)}</optgroup>}
-                  {errorStatuses.length > 0 && <optgroup label="🔴 Thẻ lỗi">{errorStatuses.map((s) => <option key={s} value={s}>{s}</option>)}</optgroup>}
-                  {otherStatuses.length > 0 && <optgroup label="Khác">{otherStatuses.map((s) => <option key={s} value={s}>{s}</option>)}</optgroup>}
+                  <option value="" style={{ background: "#fff", color: "#111827" }}>— trống —</option>
+                  {lockStatuses.length > 0 && <optgroup style={{ background: "#fff", color: "#111827" }} label="🟢 Thẻ hợp lệ">{lockStatuses.map(statusOpt)}</optgroup>}
+                  {errorStatuses.length > 0 && <optgroup style={{ background: "#fff", color: "#111827" }} label="🔴 Thẻ lỗi">{errorStatuses.map(statusOpt)}</optgroup>}
+                  {otherStatuses.length > 0 && <optgroup style={{ background: "#fff", color: "#111827" }} label="Khác">{otherStatuses.map(statusOpt)}</optgroup>}
                 </>)}
               </select>
               {isLocked(r.status) && <span title="Đã chốt bill">🔒</span>}
@@ -297,7 +304,8 @@ export default function Requests({ currentUser }) {
             <span>💳 Balance: <b>${r.stats?.balance || 0}</b></span>
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
     <div style={{ flex: "0 1 340px", minWidth: 260 }}>
       <StateBoard onPick={(name) => setNewSz((cur) => { const z = (String(cur).match(/\d{5}/) || [""])[0]; return z ? name + " " + z : name; })} />
